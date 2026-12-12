@@ -7,6 +7,7 @@ import { run as runCaptions } from './unit-captions.test.mjs';
 import { run as runCaptionsFormats } from './unit-captions-formats.test.mjs';
 import { run as runExternalReports } from './unit-external-reports.test.mjs';
 import { run as runTimelineCuts } from './unit-timeline-cuts.test.mjs';
+import { run as runScore } from './unit-score.test.mjs';
 import { run as runE2e } from './e2e-mcp-cli.test.mjs';
 
 /** @type {Array<[string, () => Promise<void>]>} */
@@ -19,6 +20,7 @@ const suites = [
   ['unit-captions-formats', runCaptionsFormats],
   ['unit-external-reports', runExternalReports],
   ['unit-timeline-cuts', runTimelineCuts],
+  ['unit-score', runScore],
   ['e2e-mcp-cli', runE2e],
 ];
 

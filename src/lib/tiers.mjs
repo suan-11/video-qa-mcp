@@ -14,6 +14,8 @@ export const TIERS = {
 
 export const TIER_ORDER = ['floor', 'reflex', 'finish'];
 
+/** @typedef {{ code: string, tier?: 'floor'|'reflex'|'finish', message: string, at?: number|null, detail?: any, sourceWaived?: boolean }} Finding */
+
 /**
  * Canonical finding code registry.
  * @type {Record<string, { tier: 'floor'|'reflex'|'finish', summary: string }>}
@@ -75,7 +77,7 @@ export function tierOf(code) {
 
 /**
  * Apply active waivers to findings (Floor findings can never be waived).
- * @param {Array<{ code: string, tier?: 'floor'|'reflex'|'finish', message: string, at?: number|null, detail?: any }>} findings
+ * @param {Finding[]} findings
  * @param {Set<string>} [activeWaivedJudges]
  * @param {Map<string, Set<string>> | null} [activeRuleWaivers]
  */
@@ -84,6 +86,7 @@ export function applyWaiversAndSummarize(findings, activeWaivedJudges = new Set(
     const tier = f.tier || tierOf(f.code);
     const rule = f.detail?.rule ? String(f.detail.rule) : '';
     const waived = tier === 'reflex' && (
+      f.sourceWaived === true ||
       activeWaivedJudges.has(f.code) ||
       Boolean(rule && activeRuleWaivers?.get(f.code)?.has(rule))
     );

@@ -1,5 +1,6 @@
 // @ts-check
 import { existsSync, readFileSync } from 'node:fs';
+import { TIER_ORDER } from './tiers.mjs';
 
 const HYPERFRAMES_DOMAINS = ['lint', 'runtime', 'layout', 'motion', 'contrast', 'craft'];
 
@@ -32,9 +33,66 @@ function invalidReport(reportPath, reason) {
   };
 }
 
+function loadAiAnimCheck(reportPath, report) {
+  if (report.schema !== 'ai-anim.check/v1' || report.status !== 'complete') {
+    return invalidReport(reportPath, 'ai-anim check report is incomplete or uses an unsupported schema');
+  }
+  const { ok, task, renderer, scope, skipped, findings: rules, errors } = report;
+  if (typeof task !== 'string' || !task.trim() || !['legacy', 'remotion'].includes(renderer)
+    || typeof scope?.strict !== 'boolean' || typeof scope?.quick !== 'boolean'
+    || [scope.only, scope.variant, scope.style].some((v) => v != null && typeof v !== 'string')
+    || !Array.isArray(skipped) || skipped.some((s) => typeof s?.what !== 'string' || typeof s?.why !== 'string')
+    || !Array.isArray(errors) || errors.some((s) => typeof s !== 'string')
+    || ok !== (errors.length === 0 && !(scope.strict && skipped.length))
+    || !Array.isArray(rules)
+    || rules.some((r) => typeof r?.code !== 'string' || !/^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/.test(r.code)
+      || !TIER_ORDER.includes(r.tier) || !Number.isSafeInteger(r.count) || r.count < 1
+      || typeof r.detail !== 'string' || typeof r.waived !== 'boolean' || (r.waived && r.tier !== 'reflex'))
+    || new Set(rules.map((r) => r.code)).size !== rules.length) {
+    return invalidReport(reportPath, 'Malformed ai-anim check report');
+  }
+
+  /** @type {import('./tiers.mjs').Finding[]} */
+  const findings = rules.map((r) => ({
+    code: `ai-anim.${r.code}`,
+    tier: r.tier,
+    sourceWaived: r.waived,
+    at: null,
+    message: r.detail ? `[ai-anim:${r.code}] ${r.detail}` : `[ai-anim:${r.code}]`,
+    detail: { engine: 'ai-anim', rule: r.code, count: r.count },
+  }));
+  if (!ok && !findings.some((f) => f.tier === 'floor')) {
+    // A failed source run remains blocking even when the consuming gate is not strict.
+    findings.push({
+      code: 'ai-anim.report.failed', tier: 'floor', at: null,
+      message: `[ai-anim] Source check failed: ${errors[0] ?? `${skipped.length} checks skipped under --strict`}`,
+      detail: { engine: 'ai-anim', errors },
+    });
+  }
+  if (skipped.length || scope.quick || scope.only) {
+    findings.push({
+      code: 'ai-anim.report.partial_coverage', tier: 'reflex', at: null,
+      message: `[ai-anim] Partial coverage: ${skipped.length} skipped entries${scope.quick ? ', quick sampling' : ''}${scope.only ? ', selected segments' : ''}`,
+      detail: { engine: 'ai-anim', scope, skipped },
+    });
+  }
+  return {
+    ok,
+    engine: 'ai-anim',
+    path: reportPath,
+    source: { task, renderer, scope, skipped, errors },
+    summary: {
+      error: findings.filter((f) => f.tier === 'floor').length,
+      warn: findings.filter((f) => f.tier === 'reflex' && !f.sourceWaived).length,
+      note: findings.filter((f) => f.tier === 'finish').length,
+      passed: 0,
+    },
+    findings,
+  };
+}
+
 /**
- * Load and normalize an external engine QA JSON report (`raea check -o check.json`
- * or `hyperframes check --json`) into canonical video-qa-mcp findings.
+ * Load and normalize an ai-anim, raea, or HyperFrames check report.
  *
  * Missing, unreadable, corrupt, or unrecognized reports emit `external.invalid_report` (`floor`).
  *
@@ -54,6 +112,9 @@ export function loadExternalReport(reportPath) {
 
   if (!parsed || typeof parsed !== 'object') {
     return invalidReport(reportPath, 'External QA report must be a JSON object');
+  }
+  if (typeof parsed.schema === 'string' && parsed.schema.startsWith('ai-anim.check/')) {
+    return loadAiAnimCheck(reportPath, parsed);
   }
 
   // 1. raea check -o check.json

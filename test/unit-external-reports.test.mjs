@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { loadExternalReport } from '../src/lib/external-reports.mjs';
+import { applyWaiversAndSummarize, isGatePassing } from '../src/lib/tiers.mjs';
 
 export async function run() {
   const tmp = mkdtempSync(path.join(tmpdir(), 'vqa-ext-'));
@@ -95,6 +96,54 @@ export async function run() {
     assert.equal(hfRes.findings[0].detail.rule, 'text-overflow');
     assert.equal(hfRes.findings[0].detail.domain, 'layout');
     assert.equal(hfRes.findings[1].code, 'external.warn');
+
+    const aiPath = path.join(tmp, 'ai-anim-check.json');
+    const report = {
+      schema: 'ai-anim.check/v1', status: 'complete', task: 'demo', renderer: 'legacy',
+      scope: { quick: false, strict: false, only: null, variant: null, style: null },
+      ok: true, errors: [], skipped: [],
+      findings: [
+        { code: 'waiver.unrecorded.layout', tier: 'reflex', count: 2, detail: 'Documented overlap', waived: true },
+        { code: 'scene.determinism', tier: 'finish', count: 1, detail: 'One source finding', waived: false },
+      ],
+    };
+    const readAi = (patch = {}) => {
+      writeFileSync(aiPath, JSON.stringify({ ...report, ...patch }), 'utf8');
+      return loadExternalReport(aiPath);
+    };
+    const waived = readAi();
+    assert.equal(waived.engine, 'ai-anim');
+    const judged = applyWaiversAndSummarize(waived.findings);
+    assert.equal(judged.findings[0].code, 'ai-anim.waiver.unrecorded.layout');
+    assert.equal(judged.findings[0].detail.count, 2);
+    assert.equal(judged.tiers.reflex.waived, 1);
+    assert.equal(judged.tiers.finish.active, 1);
+    assert.equal(isGatePassing(judged.tiers, true), true);
+
+    const black = { code: 'scene.black', tier: 'floor', count: 1, detail: 'Black frame', waived: false };
+    const hardFail = readAi({ ok: false, errors: ['Black frame'], findings: [black] });
+    assert.equal(hardFail.findings[0].code, 'ai-anim.scene.black');
+    assert.equal(isGatePassing(applyWaiversAndSummarize(hardFail.findings).tiers), false);
+    const uncoded = readAi({ ok: false, errors: ['Render exited before a verdict'] });
+    assert.ok(uncoded.findings.some((f) => f.code === 'ai-anim.report.failed' && f.tier === 'floor'));
+
+    const skipped = [{ what: 'layout', why: 'No focus was declared' }];
+    const scoped = readAi({ scope: { ...report.scope, quick: true, only: 'hook' }, skipped });
+    assert.ok('source' in scoped);
+    assert.deepEqual(scoped.source.skipped, skipped);
+    const scopedTiers = applyWaiversAndSummarize(scoped.findings).tiers;
+    assert.equal(isGatePassing(scopedTiers), true);
+    assert.equal(isGatePassing(scopedTiers, true), false);
+    const strictSource = readAi({ ok: false, scope: { ...report.scope, strict: true }, skipped });
+    assert.equal(isGatePassing(applyWaiversAndSummarize(strictSource.findings).tiers), false);
+
+    for (const bad of [
+      { status: 'incomplete' }, { schema: 'ai-anim.check/v9' }, { findings: null },
+      { findings: [{ ...black, waived: true }] }, { findings: [{ ...black, tier: 'unknown' }] },
+      { ok: true, errors: ['Contradictory verdict'] },
+    ]) {
+      assert.equal(readAi(bad).findings[0].code, 'external.invalid_report');
+    }
     assert.equal(hfRes.findings[1].detail.rule, 'low-contrast');
   } finally {
     rmSync(tmp, { recursive: true, force: true });

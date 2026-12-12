@@ -64,7 +64,18 @@ npx @suan-11/video-qa-mcp waivers .video-qa/waivers.json --add --judge external.
 | **HyperFrames** | `transcribe --json`, SRT/VTT | `.html`/`.htm`, `data-composition-variables` | `index.html` (`data-start`) | `hyperframes check --json` |
 | **`raea`** | `words.json` (sec & frames) | `*.render.json` (run-folded), `words.json` | `scenes.json` | `raea check -o check.json` |
 | **Manim** | `.ass`/`.ssa`, `.srt`/`.vtt` | `.py` (`Text`/`Tex`/`voiceover`), `.ass` | `scdet` auto-detect / `--cuts` | — |
-| **`ai-anim` / FFmpeg** | `*.narration.json`, Whisper/Deepgram JSON | `*.narration.json`, `.md`, `.srt` | `*.timing.json` / `scdet` | — |
+| **`ai-anim` / FFmpeg** | `*.narration.json`, Whisper/Deepgram JSON | `*.narration.json`, `.md`, `.srt` | `*.timing.json` / `scdet` | `anim check --report` |
+
+### Include ai-anim project checks
+
+From the ai-anim checkout, with a sibling checkout of this repository:
+
+```sh
+node scripts/anim.mjs check example-config-only --report out/example-config-only/engine-check.json
+node ../video-qa-mcp/bin/video-qa-mcp.mjs gate out/example-config-only/example-config-only.remotion.mp4 --external-report out/example-config-only/engine-check.json --json
+```
+
+`qa_video` accepts the same file in `external_report_path`. The gate combines the encoded media scan with the check report for the corresponding task. It retains the original `floor`, `reflex` and `finish` decisions and validated waivers. Failed or interrupted source runs block the combined gate. `--strict` also blocks reports with skipped checks, quick samples or selected segments. The JSON response includes the renderer, scope and skipped reasons under `externalReport.source`.
 
 ### Local Validation Notes (v0.3.0)
 - Offline 4-engine examples (`examples/{remotion,raea,hyperframes,manim}/`): all 4 pass `facts --strict` with 0 unverified numbers and 0 false positives on CSS/layout/frame props.
@@ -72,10 +83,22 @@ npx @suan-11/video-qa-mcp waivers .video-qa/waivers.json --add --judge external.
 
 ---
 
-## 5 MCP Tools
+## Standalone scoring
+
+Score a rendered video or recalculate an existing ai-anim `attention.json` using the original `bit` and `aigen` attention profiles, focus quality, complexity, and repetition formulas.
+
+```sh
+node bin/video-qa-mcp.mjs score render.mp4 --events rhythm.json --profile bit --json
+node bin/video-qa-mcp.mjs score attention.json --strict --json
+```
+
+Video scoring samples frames with FFmpeg and compares motion over a 0.15-second lookback. Supply a complete timeline of `pressure`, `hold`, `release`, and `residue` events to score rhythm. A normalized `focus` box on an event enables focus scoring. Missing evidence is reported as unmeasured. Strict mode applies the original attention-rhythm verdict, including the opening and release-wave checks. Complexity and repetition remain informational. The attention score measures visual saliency as a proxy for attention.
+
+## 6 MCP Tools
 
 | Tool | Purpose | Key Output |
 |---|---|---|
+| `qa_score` | Run standalone scoring on a video or sampled attention JSON | `{ ok, rhythmScore, focus, complexity, repetition }` |
 | `qa_video` | Single-pass FFmpeg decode check, black/freeze, event density, 1/3 area concurrency, C7 drift CV, EBU R128 loudness, optional `safe_zone` check, and expectation checks (`NOT_CHECKED` when omitted) | `{ ok, tiers: { floor, reflex, finish }, specs, motion, safeZone, findings }` |
 | `qa_rhythm` | Low-pass bass onset beat grid + least-squares refinement; auto-detects hard cuts via `scdet` if omitted | `{ ok, status, bpm, medianOffsetMs, onBeatRatio, worstCuts }` |
 | `qa_captions` | Subtitle timing, overlap, EOF, weighted CPS, and 300–3400Hz speech-band voiceover alignment | `{ ok, cue_count, max_weighted_cps, silent_cues, unsubtitled_spans, findings }` |
