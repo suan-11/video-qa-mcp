@@ -219,3 +219,52 @@ export function loadExternalReport(reportPath) {
 
   return invalidReport(reportPath, `Unrecognized external QA report schema: ${reportPath}`);
 }
+
+/**
+ * Inspect a raea render.json file for text elements smaller than minHeightRatio (default 4% of video height)
+ * which become illegible on mobile screens.
+ * @param {string} renderJsonPath
+ * @param {{ minHeightRatio?: number }} [opts]
+ */
+export function checkRenderJsonTextLegibility(renderJsonPath, opts = {}) {
+  const minRatio = opts.minHeightRatio ?? 0.04;
+  if (!existsSync(renderJsonPath)) {
+    throw new Error(`Render JSON not found: ${renderJsonPath}`);
+  }
+  const doc = JSON.parse(readFileSync(renderJsonPath, 'utf8').replace(/^\uFEFF/, ''));
+  const height = Number(doc?.height);
+  const fps = Number(doc?.fps) || 30;
+  const frames = Array.isArray(doc?.frames) ? doc.frames : [];
+  if (!(height > 0) || !frames.length) {
+    return { checked: false, reason: 'missing_height_or_frames', smallTexts: [], findings: [] };
+  }
+  const minPx = height * minRatio;
+  /** @type {Map<string, { text: string, sizePx: number, ratio: number, firstSec: number }>} */
+  const seen = new Map();
+  for (const fr of frames) {
+    const texts = Array.isArray(fr?.text) ? fr.text : [];
+    const sec = Number(((Number(fr?.frame) || 0) / fps).toFixed(2));
+    for (const t of texts) {
+      if (t?.opacity !== undefined && Number(t.opacity) <= 0.1) continue;
+      const str = String(t?.text ?? '').trim();
+      if (!str) continue;
+      const sizePx = Number(t?.size) || Number(t?.box?.h ?? t?.box?.height ?? 0);
+      if (!(sizePx > 0)) continue;
+      if (sizePx < minPx) {
+        const key = `${str}@${Math.round(sizePx)}`;
+        if (!seen.has(key)) {
+          seen.set(key, { text: str.slice(0, 48), sizePx: Number(sizePx.toFixed(1)), ratio: Number((sizePx / height).toFixed(4)), firstSec: sec });
+        }
+      }
+    }
+  }
+  const smallTexts = [...seen.values()];
+  const findings = smallTexts.length
+    ? [{
+        code: 'layout.text_too_small',
+        at: smallTexts[0].firstSec,
+        message: `${smallTexts.length} text element(s) below ${Math.round(minRatio * 100)}% frame height (${Math.round(minPx)}px): smallest "${smallTexts[0].text}" at ${smallTexts[0].sizePx}px (${(smallTexts[0].ratio * 100).toFixed(1)}%)`,
+      }]
+    : [];
+  return { checked: true, height, minPx: Number(minPx.toFixed(1)), smallTexts, findings };
+}

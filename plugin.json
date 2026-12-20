@@ -1,7 +1,7 @@
 {
   "name": "video-qa-mcp",
   "displayName": "Video QA MCP",
-  "version": "0.3.0",
+  "version": "0.5.0",
   "description": "Cross-engine video QA, beat alignment, fact-table verification, and two-stage isolated blind review for Remotion, HyperFrames, raea, Manim, Motion Canvas, and AI video agents.",
   "author": "suan-11",
   "homepage": "https://github.com/suan-11/video-qa-mcp",
@@ -10,7 +10,8 @@
     "url": "https://github.com/suan-11/video-qa-mcp.git"
   },
   "suggestedPrompts": [
-    "Run strict video QA gate with TikTok safe-zone and beat alignment on my rendered MP4",
+    "Export a pre-render beat map (beats.json) from my BGM track for 60fps Remotion",
+    "Run strict video QA gate with opening hook check, visual-accent beat sync, and TikTok safe-zone on my rendered MP4",
     "Verify Remotion captions, raea render.json, HyperFrames HTML, or Manim .py against FACTS.md",
     "Prepare a two-stage isolated blind review for my video draft"
   ]

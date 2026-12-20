@@ -8,6 +8,11 @@ import { run as runCaptionsFormats } from './unit-captions-formats.test.mjs';
 import { run as runExternalReports } from './unit-external-reports.test.mjs';
 import { run as runTimelineCuts } from './unit-timeline-cuts.test.mjs';
 import { run as runScore } from './unit-score.test.mjs';
+import { run as runBeatMap } from './unit-beat-map.test.mjs';
+import { run as runAccents } from './unit-accents.test.mjs';
+import { run as runHook } from './unit-hook.test.mjs';
+import { run as runAttention } from './unit-attention.test.mjs';
+import { run as runCoverReframeCalibrate } from './unit-cover-reframe-calibrate.test.mjs';
 import { run as runE2e } from './e2e-mcp-cli.test.mjs';
 
 /** @type {Array<[string, () => Promise<void>]>} */
@@ -21,6 +26,11 @@ const suites = [
   ['unit-external-reports', runExternalReports],
   ['unit-timeline-cuts', runTimelineCuts],
   ['unit-score', runScore],
+  ['unit-beat-map', runBeatMap],
+  ['unit-accents', runAccents],
+  ['unit-hook', runHook],
+  ['unit-attention', runAttention],
+  ['unit-cover-reframe-calibrate', runCoverReframeCalibrate],
   ['e2e-mcp-cli', runE2e],
 ];
 

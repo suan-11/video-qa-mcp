@@ -1,7 +1,23 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
+### Added
+- **Attention / retention curve, audio dynamics & RGB color probe (`qa_attention` / `attention`)**: Per-second fused attention curve (motion + scene novelty + audio dynamics + 300–3400Hz speech), top 3 drop-off risks, `attention.valley` (>2s without stimulus), `ending.dead_tail` (>1.5s static ending tail), `audio.flat_dynamics`, visual-accent `audio.low_sfx_coverage`, and whole-video RGB brightness/colorfulness (`visual.dark_video`).
+- **Cover & title CTR audit (`qa_cover` / `cover`)**: Evaluates thumbnails at 240px feed size for contrast (`cover.low_contrast`), subject fill (`cover.small_subject`), 16:9→4:3 center-crop loss (`cover.crop_cutoff`), title length (`cover.title_issue`), dim feed look (`cover.dim_feed`), clutter (`cover.cluttered`), and optional 0–3s video hook consistency (`cover.hook_mismatch`).
+- **Blind review v2 (`review_blind`)**: Generates audio waveform profile (`audio_profile.jpg`) and optional low-res proxy video (`include_proxy`), supports structured viral `scorecard` (`hook_score`, `drop_off_sec`, `takeaway`, `share_target`, `comment_trigger`), multi-persona `personas`/`panel_reports`, and anonymized A/B pairwise judging (`compare_prepare` / `compare_verify`).
+- **Text-cluster safe-zone engine, CN platforms, platform loudness & mobile legibility**: Filters out flat desktop taskbars/window borders in `analyzeSafeZones`, adds `douyin`, `xiaohongshu`, `channels` presets and B站 `top_danmaku`/`bottom_bar` zones, escalates >2.5 LU quiet mixes on UGC platforms to `audio.loudness_too_quiet` (`reflex`), and checks `raea` `render.json` mobile text height `< 4%` (`layout.text_too_small`).
+- **Vertical 16:9→9:16 reframe check (`reframe` / `check_reframe`)**: Measures 9:16 center-crop active-subject retention (`reframe.subject_cropped`) and emits a per-second optimal dynamic pan `cropTrack`.
+- **Version comparison & release readiness (`qa_compare` / `compare`, `gate --release`)**: Computes 0–100 `readinessScore` on `gate`, adds `--release` strict profile, and diffs v1 vs v2 across readiness, hook, attention, findings, and per-second curves.
+- **Retention data calibration loop (`qa_calibrate` / `calibrate`)**: Imports B站/YouTube Studio retention CSV/JSON, correlates viewer drop-offs with per-second signals, and persists `.video-qa/calibration.json` auto-loaded by `qa_hook` and `qa_attention`.
+
+## 0.4.0
+
+### Added
+- **Pre-render beat map export (`beat_map` MCP tool & `beats` CLI)**: Multi-band onset strength autocorrelation tempo tracker with per-section phase tracking, bar downbeats, 8-bar phrases, musical drop detection, tempo-drift warning, and exact frame numbers (`video-qa.beats/1`), plus Remotion helper example (`examples/remotion/beats-helpers.ts`).
+- **Visual-accent beat alignment & drop-hit check (`qa_rhythm` / `rhythm`)**: Added `music_path` (`--music`), `beats_path` (`--beats`), and `events: 'cuts'|'accents'|'both'` (`--events`) to evaluate motion bursts, flashes, and pop-ins alongside hard cuts (`rhythm.accent_off_beat`, `rhythm.drop_miss`, `rhythm.downbeat_ratio`) with per-event `shiftFrames` guidance.
+- **Opening 0–3s hook probe (`qa_hook` MCP tool & `hook` CLI)**: Parallel opening RGB + whole-film coarse motion + opening audio scan checking `hook.late_payoff`, `hook.text_card`, `hook.black_flash`, `hook.freeze`, `hook.silent_open`, and `hook.dim_open`, plus informational `hookScore` (0–100).
+- **Default hook gate & warning visibility**: `gate` now runs `qa_hook` by default (disable with `--no-hook`), and non-strict CLI verdicts print `PASS (N warnings)` instead of bare `PASS` when active `reflex` findings exist.
 - Import ai-anim engine checks through `--external-report` and MCP `external_report_path`, including source verdicts, rule tiers, audited waivers, and skipped coverage.
 - Run the original ai-anim attention-rhythm, focus, complexity, and repetition scores using `score` or MCP `qa_score`, with direct video sampling or existing attention JSON.
 

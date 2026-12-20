@@ -7,7 +7,7 @@
     {
       "name": "video-qa-mcp",
       "description": "Cross-engine video QA, beat alignment, fact verification, and isolated blind review for Remotion, HyperFrames, raea, Manim, Motion Canvas, and FFmpeg.",
-      "version": "0.3.0",
+      "version": "0.5.0",
       "source": ".",
       "mcp": "./mcp_config.json",
       "skills": ["./skills/video-qa"],

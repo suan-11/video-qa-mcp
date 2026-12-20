@@ -6,11 +6,25 @@ import { applyWaiversAndSummarize, isGatePassing } from './lib/tiers.mjs';
 import { loadAndAuditWaivers } from './lib/waivers.mjs';
 import { assessExpectations, checkLoopSeamAsync, classifyMediaFindings, scanVideoFullAsync } from './lib/media-scan.mjs';
 import { runRhythmProbeAsync } from './lib/rhythm-probe.mjs';
+import { runBeatMapAsync } from './lib/beat-map.mjs';
+import { runHookProbeAsync } from './lib/hook-probe.mjs';
+import { runAttentionProbeAsync } from './lib/attention-probe.mjs';
+import { runCoverProbeAsync } from './lib/cover-probe.mjs';
+import { runReframeProbeAsync } from './lib/reframe-probe.mjs';
+import { compareVideosAsync } from './lib/compare.mjs';
+import { loadCalibration, runCalibrationAsync } from './lib/calibrate.mjs';
 import { verifyFactsAgainstFiles } from './lib/facts-probe.mjs';
 import { runCaptionsProbeAsync } from './lib/captions-probe.mjs';
-import { loadExternalReport } from './lib/external-reports.mjs';
+import { checkRenderJsonTextLegibility, loadExternalReport } from './lib/external-reports.mjs';
 import { runAttentionScore } from './lib/score.mjs';
-import { getBlindReviewStatus, prepareBlindReview, readBlindArtifactImages, verifyBlindReview } from './lib/blind-review.mjs';
+import {
+  getBlindReviewStatus,
+  prepareBlindReview,
+  prepareCompareBlindReview,
+  readBlindArtifactImages,
+  verifyBlindReview,
+  verifyCompareBlindReview,
+} from './lib/blind-review.mjs';
 import { getPromptResult, PROMPTS } from './lib/prompts.mjs';
 
 const PKG_VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -50,16 +64,117 @@ export const TOOLS = [
         max_area_share: { type: 'number', minimum: 0.05, maximum: 1, default: 0.33 },
         min_motion_cv: { type: 'number', minimum: 0, default: 0.3 },
         safe_zone: { type: 'string', enum: ['none', 'auto', 'portrait', 'landscape'], default: 'none' },
-        platform: { type: 'string', enum: ['none', 'tiktok', 'reels', 'shorts', 'youtube', 'bilibili'], default: 'none' },
+        platform: { type: 'string', enum: ['none', 'tiktok', 'reels', 'shorts', 'youtube', 'bilibili', 'douyin', 'xiaohongshu', 'channels'], default: 'none' },
         external_report_path: { type: 'string', description: 'JSON report from ai-anim, raea, or HyperFrames.' },
+        render_json_path: { type: 'string', description: 'Optional raea render.json for mobile text legibility check.' },
+        check_reframe: { type: 'boolean', default: false },
         waivers_path: { type: 'string' },
         strict: { type: 'boolean', default: false },
       },
     },
   },
   {
+    name: 'beat_map',
+    description: 'Export pre-render beat map (BPM, downbeats, bars, 8-bar phrases, drop, frame numbers) to beats.json.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['media_path'],
+      properties: {
+        media_path: { type: 'string' },
+        output_path: { type: 'string' },
+        fps: { type: 'number', minimum: 1, default: 30 },
+        beats_per_bar: { type: 'number', minimum: 1, default: 4 },
+        phrase_bars: { type: 'number', minimum: 1, default: 8 },
+        bpm: { type: 'number', minimum: 20, maximum: 300 },
+      },
+    },
+  },
+  {
+    name: 'qa_hook',
+    description: 'Check opening 0-3s hook: late payoff, dark text/title card, black flash, freeze, dim/silent open, hookScore.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['video_path'],
+      properties: {
+        video_path: { type: 'string' },
+        max_payoff_sec: { type: 'number', minimum: 0.1, default: 1.0 },
+        text_card_min_sec: { type: 'number', minimum: 0.1, default: 0.6 },
+        freeze_min_sec: { type: 'number', minimum: 0.2, default: 0.8 },
+        calibration_path: { type: 'string' },
+        waivers_path: { type: 'string' },
+        strict: { type: 'boolean', default: false },
+      },
+    },
+  },
+  {
+    name: 'qa_attention',
+    description: 'Predict per-second attention curve, top drop-off risks, >2s stimulus valleys, >1.5s dead tail, audio dynamics/SFX coverage, and RGB color.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['video_path'],
+      properties: {
+        video_path: { type: 'string' },
+        max_valley_sec: { type: 'number', minimum: 0.5, default: 2.0 },
+        max_dead_tail_sec: { type: 'number', minimum: 0.2, default: 1.5 },
+        calibration_path: { type: 'string' },
+        waivers_path: { type: 'string' },
+        strict: { type: 'boolean', default: false },
+      },
+    },
+  },
+  {
+    name: 'qa_cover',
+    description: 'Audit thumbnail at 240px feed size: contrast, subject fill, 16:9->4:3 crop safety, title length, and optional 0-3s video hook match.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['cover_path'],
+      properties: {
+        cover_path: { type: 'string' },
+        video_path: { type: 'string' },
+        title: { type: 'string' },
+        check_crop_4x3: { type: 'boolean', default: true },
+        waivers_path: { type: 'string' },
+        strict: { type: 'boolean', default: false },
+      },
+    },
+  },
+  {
+    name: 'qa_compare',
+    description: 'Compare two video versions (v1 vs v2) across readiness, hook, attention, findings diff, and per-second deltas.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['video_a', 'video_b'],
+      properties: {
+        video_a: { type: 'string' },
+        video_b: { type: 'string' },
+        platform: { type: 'string', enum: ['none', 'tiktok', 'reels', 'shorts', 'youtube', 'bilibili', 'douyin', 'xiaohongshu', 'channels'], default: 'none' },
+        include_rhythm: { type: 'boolean', default: false },
+      },
+    },
+  },
+  {
+    name: 'qa_calibrate',
+    description: 'Import real platform retention CSV/JSON, correlate with per-second signals, and calibrate account QA thresholds.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['video_path', 'retention_path'],
+      properties: {
+        video_path: { type: 'string' },
+        retention_path: { type: 'string' },
+        output_path: { type: 'string' },
+        save: { type: 'boolean', default: true },
+      },
+    },
+  },
+  {
     name: 'qa_rhythm',
-    description: 'Check cut-to-beat alignment using bass-onset beat grid reconstruction. Reads cuts, timeline_path, or auto-detects hard cuts.',
+    description: 'Check cut & visual-accent beat alignment and drop hit. Accepts cuts, timeline_path, beats_path, or music_path.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -68,6 +183,9 @@ export const TOOLS = [
         media_path: { type: 'string' },
         cuts: { type: 'array', items: { type: 'number', minimum: 0 } },
         timeline_path: { type: 'string' },
+        music_path: { type: 'string' },
+        beats_path: { type: 'string' },
+        events: { type: 'string', enum: ['cuts', 'accents', 'both'], default: 'both' },
         bpm: { type: 'number', minimum: 20, maximum: 300 },
         tolerance_ms: { type: 'number', minimum: 1, default: 35 },
         waivers_path: { type: 'string' },
@@ -110,20 +228,26 @@ export const TOOLS = [
   },
   {
     name: 'review_blind',
-    description: 'Two-stage blind review: prepare (extracts anonymous opening strip + contact sheet + SHA-256), verify (checks hash, seals blind.json & 4 narrative checks), or status.',
+    description: 'Isolated blind review (single or A/B compare) with opening strip, contact sheet, audio waveform, optional proxy, scorecard, and persona panel.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       required: ['action'],
       properties: {
-        action: { type: 'string', enum: ['prepare', 'verify', 'status'] },
+        action: { type: 'string', enum: ['prepare', 'verify', 'status', 'compare_prepare', 'compare_verify'] },
         video_path: { type: 'string' },
+        video_a: { type: 'string' },
+        video_b: { type: 'string' },
         audience: { type: 'string' },
+        personas: { type: 'array', items: { type: 'string' } },
+        include_proxy: { type: 'boolean', default: false },
         mode: { type: 'string', enum: ['auto', 'pack', 'external'], default: 'auto' },
         reviewer: { type: 'string' },
         work_dir: { type: 'string' },
         requestId: { type: 'string' },
         blind_report: { type: 'object' },
+        panel_reports: { type: 'array', items: { type: 'object' } },
+        comparison_report: { type: 'object' },
         script_or_brief_path: { type: 'string' },
         facts_path: { type: 'string' },
         checks: { type: 'object' },
@@ -168,7 +292,7 @@ export async function runQaVideo(args) {
       minMotionCv: args.min_motion_cv ?? 0.30,
     },
   });
-  const mediaFindings = classifyMediaFindings(scan, { maxFreeze: args.max_static_sec ?? 3.5 });
+  const mediaFindings = classifyMediaFindings(scan, { maxFreeze: args.max_static_sec ?? 3.5, platform: args.platform });
   const exp = assessExpectations(scan, {
     size: args.expect_size,
     fps: args.expect_fps,
@@ -185,6 +309,16 @@ export async function runQaVideo(args) {
     }
   }
 
+  let reframe = null;
+  if (args.check_reframe) {
+    reframe = await runReframeProbeAsync(videoPath);
+  }
+
+  let textLegibility = null;
+  if (args.render_json_path) {
+    textLegibility = checkRenderJsonTextLegibility(path.resolve(args.render_json_path));
+  }
+
   let externalReport = null;
   if (args.external_report_path) {
     externalReport = loadExternalReport(path.resolve(args.external_report_path));
@@ -198,6 +332,8 @@ export async function runQaVideo(args) {
     ...(motion.findings ?? []),
     ...(safeZone?.findings ?? []),
     ...loopFindings,
+    ...(reframe?.findings ?? []),
+    ...(textLegibility?.findings ?? []),
     ...(externalReport?.findings ?? []),
     ...waiverFindings,
   ];
@@ -226,6 +362,8 @@ export async function runQaVideo(args) {
     motion: motion.metrics,
     safeZone,
     loop,
+    ...(reframe ? { reframe } : {}),
+    ...(textLegibility ? { textLegibility } : {}),
     ...(externalReport ? { externalReport: {
       engine: externalReport.engine, path: externalReport.path, ok: externalReport.ok, summary: externalReport.summary,
       ...('source' in externalReport ? { source: externalReport.source } : {}),
@@ -241,11 +379,99 @@ export async function dispatchToolCall(name, args = {}) {
       return await runAttentionScore(args);
     case 'qa_video':
       return await runQaVideo(args);
+    case 'beat_map': {
+      const mediaPath = path.resolve(args.media_path);
+      const res = await runBeatMapAsync(mediaPath, {
+        ...(args.fps !== undefined ? { fps: Number(args.fps) } : {}),
+        ...(args.beats_per_bar !== undefined ? { beatsPerBar: Number(args.beats_per_bar) } : {}),
+        ...(args.phrase_bars !== undefined ? { phraseBars: Number(args.phrase_bars) } : {}),
+        ...(args.bpm !== undefined ? { bpm: Number(args.bpm) } : {}),
+        ...(args.output_path ? { outputPath: path.resolve(args.output_path) } : {}),
+      });
+      return { ok: res.status === 'OK', ...res };
+    }
+    case 'qa_hook': {
+      const videoPath = path.resolve(args.video_path);
+      const calPath = args.calibration_path
+        ? path.resolve(args.calibration_path)
+        : path.join(path.dirname(videoPath), '.video-qa', 'calibration.json');
+      const cal = loadCalibration(calPath);
+      const res = await runHookProbeAsync(videoPath, {
+        ...(args.max_payoff_sec !== undefined
+          ? { maxPayoffSec: Number(args.max_payoff_sec) }
+          : (cal?.thresholds?.maxPayoffSec !== undefined ? { maxPayoffSec: Number(cal.thresholds.maxPayoffSec) } : {})),
+        ...(args.text_card_min_sec !== undefined ? { textCardMinSec: Number(args.text_card_min_sec) } : {}),
+        ...(args.freeze_min_sec !== undefined ? { freezeMinSec: Number(args.freeze_min_sec) } : {}),
+      });
+      const { waiverState, waiverFindings } = collectWaiverContext(args.waivers_path, path.dirname(videoPath), [videoPath]);
+      const { findings, tiers } = applyWaiversAndSummarize(
+        [...(res.findings ?? []), ...waiverFindings],
+        waiverState.audit.activeJudges,
+        waiverState.audit.activeRuleWaivers,
+      );
+      const strict = Boolean(args.strict);
+      return { ...res, ok: isGatePassing(tiers, strict), strict, ...(cal ? { calibrated: true } : {}), tiers, findings };
+    }
+    case 'qa_attention': {
+      const videoPath = path.resolve(args.video_path);
+      const calPath = args.calibration_path
+        ? path.resolve(args.calibration_path)
+        : path.join(path.dirname(videoPath), '.video-qa', 'calibration.json');
+      const cal = loadCalibration(calPath);
+      const res = await runAttentionProbeAsync(videoPath, {
+        ...(args.max_valley_sec !== undefined
+          ? { maxValleySec: Number(args.max_valley_sec) }
+          : (cal?.thresholds?.maxValleySec !== undefined ? { maxValleySec: Number(cal.thresholds.maxValleySec) } : {})),
+        ...(cal?.thresholds?.valleyAttentionThr !== undefined ? { valleyAttentionThr: Number(cal.thresholds.valleyAttentionThr) } : {}),
+        ...(args.max_dead_tail_sec !== undefined
+          ? { maxDeadTailSec: Number(args.max_dead_tail_sec) }
+          : (cal?.thresholds?.maxDeadTailSec !== undefined ? { maxDeadTailSec: Number(cal.thresholds.maxDeadTailSec) } : {})),
+      });
+      const { waiverState, waiverFindings } = collectWaiverContext(args.waivers_path, path.dirname(videoPath), [videoPath]);
+      const { findings, tiers } = applyWaiversAndSummarize(
+        [...(res.findings ?? []), ...waiverFindings],
+        waiverState.audit.activeJudges,
+        waiverState.audit.activeRuleWaivers,
+      );
+      const strict = Boolean(args.strict);
+      return { ...res, ok: isGatePassing(tiers, strict), strict, ...(cal ? { calibrated: true } : {}), tiers, findings };
+    }
+    case 'qa_cover': {
+      const coverPath = path.resolve(args.cover_path);
+      const res = await runCoverProbeAsync(coverPath, {
+        ...(args.video_path ? { videoPath: path.resolve(args.video_path) } : {}),
+        ...(args.title !== undefined ? { title: String(args.title) } : {}),
+        ...(args.check_crop_4x3 !== undefined ? { checkCrop4x3: Boolean(args.check_crop_4x3) } : {}),
+      });
+      const { waiverState, waiverFindings } = collectWaiverContext(args.waivers_path, path.dirname(coverPath), [coverPath]);
+      const { findings, tiers } = applyWaiversAndSummarize(
+        [...(res.findings ?? []), ...waiverFindings],
+        waiverState.audit.activeJudges,
+        waiverState.audit.activeRuleWaivers,
+      );
+      const strict = Boolean(args.strict);
+      return { ...res, ok: isGatePassing(tiers, strict), strict, tiers, findings };
+    }
+    case 'qa_compare': {
+      return await compareVideosAsync(path.resolve(args.video_a), path.resolve(args.video_b), {
+        platform: args.platform ?? 'none',
+        includeRhythm: Boolean(args.include_rhythm),
+      });
+    }
+    case 'qa_calibrate': {
+      return await runCalibrationAsync(path.resolve(args.video_path), path.resolve(args.retention_path), {
+        ...(args.output_path ? { outputPath: path.resolve(args.output_path) } : {}),
+        save: args.save !== false,
+      });
+    }
     case 'qa_rhythm': {
       const mediaPath = path.resolve(args.media_path);
       const res = await runRhythmProbeAsync(mediaPath, {
         cuts: args.cuts,
         ...(args.timeline_path ? { timelinePath: path.resolve(args.timeline_path) } : {}),
+        ...(args.music_path ? { musicPath: path.resolve(args.music_path) } : {}),
+        ...(args.beats_path ? { beatsPath: path.resolve(args.beats_path) } : {}),
+        ...(args.events ? { events: args.events } : {}),
         bpm: args.bpm,
         toleranceMs: args.tolerance_ms ?? 35,
       });
@@ -295,6 +521,8 @@ export async function dispatchToolCall(name, args = {}) {
       if (args.action === 'prepare') return prepareBlindReview(args);
       if (args.action === 'verify') return verifyBlindReview(args);
       if (args.action === 'status') return getBlindReviewStatus(args);
+      if (args.action === 'compare_prepare') return prepareCompareBlindReview(args);
+      if (args.action === 'compare_verify') return verifyCompareBlindReview(args);
       throw new Error(`Unknown review_blind action: ${args.action}`);
     }
     default:

@@ -432,6 +432,8 @@ function closeIntervals(list, duration) {
  * @param {Partial<ReturnType<typeof scanMediaFile>> & { videoDuration?: number }} scan
  * @param {{ head?: number, tail?: number, maxFadeIn?: number, maxFadeOut?: number, maxFreeze?: number }} [opts]
  */
+const UGC_LOUDNESS_PLATFORMS = new Set(['tiktok', 'reels', 'shorts', 'bilibili', 'douyin', 'xiaohongshu', 'channels']);
+
 export function classifyMediaFindings(scan, opts = {}) {
   const head = opts.head ?? 0.5;
   const tail = opts.tail ?? 1.2;
@@ -520,7 +522,14 @@ export function classifyMediaFindings(scan, opts = {}) {
 
   if (scan?.loudness) {
     const { i, tp, lra, target } = scan.loudness;
-    if (Number.isFinite(i) && Math.abs(i - target.i) > 1.0) {
+    const isUgcPlatform = Boolean(opts.platform && UGC_LOUDNESS_PLATFORMS.has(String(opts.platform)));
+    if (Number.isFinite(i) && isUgcPlatform && i < target.i - 2.5) {
+      findings.push({
+        code: 'audio.loudness_too_quiet',
+        at: null,
+        message: `Loudness ${i.toFixed(1)} LUFS is ${(target.i - i).toFixed(1)} LU quieter than ${opts.platform} target (${target.i} LUFS)`,
+      });
+    } else if (Number.isFinite(i) && Math.abs(i - target.i) > 1.0) {
       findings.push({
         code: 'audio.loudness_offset',
         at: null,

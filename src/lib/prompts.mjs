@@ -59,17 +59,21 @@ export function getPromptResult(name, args = {}) {
     };
     const steps = [
       `Run deterministic video QA on "${videoPath}":`,
+      `0. (Pre-render) If you have a BGM track, run \`beat_map\` to export \`beats.json\` so scenes and visual hits land on beats/bars/drop from frame 0.`,
       `1. Call \`qa_video\` with ${JSON.stringify(qaArgs)}. Never leave \`expect_size\`, \`expect_fps\`, or \`expect_audio\` as \`NOT_CHECKED\` if known from the brief.`,
+      `2. Call \`qa_hook\` and \`qa_attention\` with \`{ video_path: "${videoPath}", strict: true }\` to verify opening 0-3s hook, stimulus valleys (>2s), ending dead tail (>1.5s), audio dynamics/SFX coverage, and RGB brightness.`,
+      `3. If you have a cover thumbnail, call \`qa_cover\` with \`{ cover_path, video_path: "${videoPath}", title, strict: true }\` to audit 240px feed readability, 4:3 crop safety, and 0-3s hook match.`,
       args.timeline_path
-        ? `2. Call \`qa_rhythm\` with \`{ media_path: "${videoPath}", timeline_path: "${args.timeline_path}", strict: true }\`.`
-        : `2. If the video has audio cuts or music, call \`qa_rhythm\` with \`{ media_path: "${videoPath}", strict: true }\`.`,
+        ? `4. Call \`qa_rhythm\` with \`{ media_path: "${videoPath}", timeline_path: "${args.timeline_path}", events: "both", strict: true }\` (pass \`beats_path\` or \`music_path\` when available).`
+        : `4. If the video has music/beats, call \`qa_rhythm\` with \`{ media_path: "${videoPath}", events: "both", strict: true }\` (checks both hard cuts and visual accents + drop hit).`,
       args.captions_path
-        ? `3. Call \`qa_captions\` with \`{ media_path: "${videoPath}", captions_path: "${args.captions_path}", strict: true }\` to verify subtitle/word timing & voiceover speech alignment.`
-        : `3. If subtitles/captions exist, call \`qa_captions\` to catch silent cues or unsubtitled speech.`,
+        ? `5. Call \`qa_captions\` with \`{ media_path: "${videoPath}", captions_path: "${args.captions_path}", strict: true }\` to verify subtitle/word timing & voiceover speech alignment.`
+        : `5. If subtitles/captions exist, call \`qa_captions\` to catch silent cues or unsubtitled speech.`,
       args.facts_path && args.captions_path
-        ? `4. Call \`qa_facts\` with \`{ facts_path: "${args.facts_path}", target_paths: ["${args.captions_path}"], strict: true }\` (also supports JSX/TSX, HTML, Manim .py, ASS, and render.json).`
-        : `4. If \`FACTS.md\` exists, call \`qa_facts\` against subtitles, transcripts, HTML, Manim \`.py\`, \`render.json\`, or \`.tsx\`/\`.jsx\` source files.`,
-      `5. Fix any \`floor\` failures immediately (never waivable). Fix \`reflex\` failures in the render source—only waive intentional editorial choices with specific \`guard\` + \`reason\` (>= 12 chars; \`external.error\`/\`external.warn\` also require \`rule\`).`,
+        ? `6. Call \`qa_facts\` with \`{ facts_path: "${args.facts_path}", target_paths: ["${args.captions_path}"], strict: true }\` (also supports JSX/TSX, HTML, Manim .py, ASS, and render.json).`
+        : `6. If \`FACTS.md\` exists, call \`qa_facts\` against subtitles, transcripts, HTML, Manim \`.py\`, \`render.json\`, or \`.tsx\`/\`.jsx\` source files.`,
+      `7. Use \`qa_compare\` to diff drafts v1 vs v2, and \`qa_calibrate\` after publishing to calibrate thresholds from real retention curves.`,
+      `8. Fix any \`floor\` failures immediately (never waivable). Fix \`reflex\` failures in the render source—only waive intentional editorial choices with specific \`guard\` + \`reason\` (>= 12 chars; \`external.error\`/\`external.warn\` also require \`rule\`).`,
     ];
     return {
       description: prompt.description,
@@ -84,7 +88,7 @@ export function getPromptResult(name, args = {}) {
     `Stage 1 (Anonymous Inspection):`,
     `- Call \`review_blind\` with \`{ action: "prepare", video_path: "${videoPath}", audience: "${audience}", mode: "pack" }\` (keep \`include_images: false\` in your creator context).`,
     `- Spawn a FRESH, isolated subagent (or \`video-blind-reviewer\`). Give it ONLY \`requestId\`, \`work_dir\`, and the anonymous \`opening_0_3s.jpg\` / \`contact_sheet.jpg\` paths (or instruct it to call \`review_blind({ action: "status", requestId, work_dir, include_images: true })\`). Do NOT share scripts, briefs, \`FACTS.md\`, or source code.`,
-    `- Wait for its \`blind_report\`: \`{ impression, hook_clarity, observations: [{ second, observation }] }\`.`,
+    `- Wait for its \`blind_report\`: \`{ impression, hook_clarity, observations: [{ second, observation }], scorecard?: { hook_score, drop_off_sec, takeaway, share_target, comment_trigger } }\` (or \`panel_reports\` for multi-persona panels; use \`compare_prepare\`/\`compare_verify\` for A/B blind judging).`,
     `Stage 2 (Unblind & Seal):`,
     `- Compare \`blind_report\` against the brief/script (${args.script_path || 'project brief'}) and facts (${args.facts_path || 'FACTS.md'}).`,
     `- Call \`review_blind\` with \`action: "verify"\`, \`requestId\`, \`blind_report\`, and all 4 narrative \`checks\` (\`question\`, \`causality\`, \`mapping\`, \`conclusion\`, each with \`status: "pass"|"revise"|"pending"\` and \`evidence\`).`,

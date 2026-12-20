@@ -2,6 +2,10 @@
 import { ffmpegArgv, runAsync, runSync } from './proc.mjs';
 import { probeMediaInfo, probeMediaInfoAsync } from './media-scan.mjs';
 import { extractTimelineCuts } from './timeline-cuts.mjs';
+import { buildBeatMap, decodeMonoPcm, gridFromBeatMap, loadBeatMap, pcmFromF32le } from './beat-map.mjs';
+import { checkDropHit, computeDownbeatRatio, extractVisualAccentsAsync, nearestBeatInGrid, scoreAccentAlignment } from './accent-probe.mjs';
+
+export { pcmFromF32le };
 
 const SR = 8000;
 const HOP = 80; // 10ms per envelope frame
@@ -38,39 +42,66 @@ export function detectHardCuts(diff, fps = 4, opts = {}) {
   return cuts;
 }
 
+/** Envelope frame rate (frames per second) used by audio envelopes and onsets. */
+export const ENVELOPE_RATE = SR / HOP;
+
+/**
+ * Compute 10ms low-band (kick/bass) RMS, full-band RMS and positive low-band flux envelopes from 8kHz mono PCM.
+ * @param {Float32Array} samples
+ * @returns {{ low: number[], full: number[], flux: number[] }}
+ */
+export function computeAudioEnvelopes(samples) {
+  const low = [];
+  const full = [];
+  let lp = 0;
+  for (let i = 0; i + HOP <= samples.length; i += HOP) {
+    let sl = 0;
+    let sf = 0;
+    for (let j = 0; j < HOP; j++) {
+      const v = samples[i + j];
+      lp += (v - lp) * 0.05;
+      sl += lp * lp;
+      sf += v * v;
+    }
+    low.push(Math.sqrt(sl / HOP));
+    full.push(Math.sqrt(sf / HOP));
+  }
+  const flux = low.map((v, i) => (i > 0 ? Math.max(0, v - low[i - 1]) : 0));
+  return { low, full, flux };
+}
+
+/**
+ * Extract low-frequency onsets with their flux strength from 8kHz mono Float32 PCM.
+ * @param {Float32Array} samples
+ * @param {{ flux?: number[] }} [envelopes] Precomputed envelopes to avoid recomputation.
+ * @returns {Array<{ t: number, strength: number }>}
+ */
+export function extractBassOnsetsDetailed(samples, envelopes) {
+  const flux = envelopes?.flux ?? computeAudioEnvelopes(samples).flux;
+  if (flux.length < 20) return [];
+  const sorted = [...flux].sort((a, b) => a - b);
+  const p75 = sorted[Math.floor(sorted.length * 0.75)] || 0;
+  const thr = Math.max(p75 * 1.4, 1e-4);
+
+  /** @type {Array<{ t: number, strength: number }>} */
+  const onsets = [];
+  for (let i = 1; i < flux.length - 1; i++) {
+    if (flux[i] > thr && flux[i] >= flux[i - 1] && flux[i] >= flux[i + 1]) {
+      const t = (i * HOP) / SR;
+      if (!onsets.length || t - onsets[onsets.length - 1].t >= 0.22) {
+        onsets.push({ t, strength: flux[i] });
+      }
+    }
+  }
+  return onsets;
+}
+
 /**
  * Extract low-frequency (kick/bass) onset times in seconds from 8kHz mono Float32 PCM.
  * @param {Float32Array} samples
  */
 export function extractBassOnsets(samples) {
-  const low = [];
-  let lp = 0;
-  for (let i = 0; i + HOP <= samples.length; i += HOP) {
-    let sl = 0;
-    for (let j = 0; j < HOP; j++) {
-      const v = samples[i + j];
-      lp += (v - lp) * 0.05;
-      sl += lp * lp;
-    }
-    low.push(Math.sqrt(sl / HOP));
-  }
-  if (low.length < 20) return [];
-
-  const flux = low.map((v, i) => (i > 0 ? Math.max(0, v - low[i - 1]) : 0));
-  const sorted = [...flux].sort((a, b) => a - b);
-  const p75 = sorted[Math.floor(sorted.length * 0.75)] || 0;
-  const thr = Math.max(p75 * 1.4, 1e-4);
-
-  const onsets = [];
-  for (let i = 1; i < flux.length - 1; i++) {
-    if (flux[i] > thr && flux[i] >= flux[i - 1] && flux[i] >= flux[i + 1]) {
-      const t = (i * HOP) / SR;
-      if (!onsets.length || t - onsets[onsets.length - 1] >= 0.22) {
-        onsets.push(t);
-      }
-    }
-  }
-  return onsets;
+  return extractBassOnsetsDetailed(samples).map((o) => o.t);
 }
 
 /**
@@ -195,20 +226,20 @@ export function fitBeatGrid(onsets) {
 /**
  * Evaluate how closely cuts align to a beat grid.
  * @param {number[]} cuts
- * @param {{ bpm: number, period: number, phase: number }} grid
+ * @param {{ bpm: number, period: number, phase: number, sections?: Array<{ from: number, to: number, phase: number }> | null }} grid
  * @param {number} [toleranceMs]
+ * @param {number | null} [fps]
  */
-export function scoreBeatAlignment(cuts, grid, toleranceMs = 35) {
+export function scoreBeatAlignment(cuts, grid, toleranceMs = 35, fps = null) {
   const details = cuts.map((t) => {
-    const k = Math.round((t - grid.phase) / grid.period);
-    const nearest = grid.phase + k * grid.period;
-    const offsetMs = (t - nearest) * 1000;
+    const hit = nearestBeatInGrid(t, grid);
     return {
       cutSec: Number(t.toFixed(3)),
-      nearestBeatSec: Number(nearest.toFixed(3)),
-      offsetMs: Number(offsetMs.toFixed(1)),
-      absOffsetMs: Math.abs(offsetMs),
-      onBeat: Math.abs(offsetMs) <= toleranceMs,
+      nearestBeatSec: Number(hit.nearest.toFixed(3)),
+      offsetMs: Number(hit.offsetMs.toFixed(1)),
+      absOffsetMs: hit.absOffsetMs,
+      ...(fps && fps > 0 ? { shiftFrames: Math.round((-hit.offsetMs / 1000) * fps) } : {}),
+      onBeat: hit.absOffsetMs <= toleranceMs,
     };
   });
 
@@ -264,14 +295,15 @@ function finalizeRhythmResult(cuts, cutsSource, audioBuf, opts) {
       findings: [],
     };
   }
-  const count = Math.floor(audioBuf.length / 4);
-  const samples = new Float32Array(count);
-  for (let i = 0; i < count; i++) samples[i] = audioBuf.readFloatLE(i * 4);
+  const samples = pcmFromF32le(audioBuf);
 
   const onsets = extractBassOnsets(samples);
   let grid = fitBeatGrid(onsets);
   let beatSource = 'audio_onsets_least_squares';
-  if (opts.bpm && Number(opts.bpm) > 0) {
+  if (opts.grid && opts.grid.period > 0 && Number.isFinite(opts.grid.phase)) {
+    grid = { bpm: opts.grid.bpm, period: opts.grid.period, phase: opts.grid.phase, onsetsUsed: onsets.length };
+    beatSource = opts.grid.source || 'beat_map';
+  } else if (opts.bpm && Number(opts.bpm) > 0) {
     const period = 60 / Number(opts.bpm);
     grid = {
       bpm: Number(opts.bpm),
@@ -304,6 +336,8 @@ function finalizeRhythmResult(cuts, cutsSource, audioBuf, opts) {
   return {
     status: 'OK',
     bpm: grid.bpm,
+    beat_period_sec: Number(grid.period.toFixed(5)),
+    beat_phase_sec: Number(grid.phase.toFixed(4)),
     beat_source: beatSource,
     cuts_source: cutsSource,
     tolerance_ms: tolMs,
@@ -406,26 +440,95 @@ export function runRhythmProbe(mediaPath, opts = {}) {
 }
 
 /**
- * Run rhythm probe on a media file (MP4/MP3/WAV) asynchronously in a single FFmpeg pass.
+ * Build a beat grid (and optional full beatMap) from audio samples, falling back to bass-onset least-squares on short clips.
+ * @param {Float32Array} samples
+ * @param {{ bpm?: number, fps?: number, duration?: number, sourceLabel?: string }} [opts]
+ */
+function resolveBeatGridFromSamples(samples, opts = {}) {
+  const map = buildBeatMap(samples, {
+    fps: opts.fps || 30,
+    bpm: opts.bpm,
+    duration: opts.duration,
+  });
+  if (map.status === 'OK' && map.bpm !== undefined && map.period !== undefined && map.phase !== undefined && !map.warnings.includes('weak_grid')) {
+    const src = opts.sourceLabel
+      ? `${opts.sourceLabel}:${map.beatSource}`
+      : map.beatSource;
+    return {
+      grid: gridFromBeatMap({ bpm: map.bpm, period: map.period, phase: map.phase, sections: map.sections }, src),
+      beatMap: map,
+      beatSource: src,
+    };
+  }
+  const onsets = extractBassOnsets(samples);
+  let grid = fitBeatGrid(onsets);
+  let beatSource = opts.sourceLabel ? `${opts.sourceLabel}:audio_onsets_least_squares` : 'audio_onsets_least_squares';
+  if (opts.bpm && Number(opts.bpm) > 0) {
+    const period = 60 / Number(opts.bpm);
+    grid = {
+      bpm: Number(opts.bpm),
+      period,
+      phase: onsets.length ? estimateCircularPhase(onsets, period) : 0,
+      onsetsUsed: onsets.length,
+    };
+    beatSource = 'user_bpm';
+  }
+  return { grid, beatMap: null, beatSource, onsetsCount: onsets.length };
+}
+
+/**
+ * Run rhythm probe on a media file (MP4/MP3/WAV) asynchronously.
+ * Supports pre-rendered beats.json (`beatsPath`), separate BGM (`musicPath`), and visual accent detection (`events: 'cuts'|'accents'|'both'`).
  * @param {string} mediaPath
- * @param {{ cuts?: number[], timelinePath?: string, bpm?: number, toleranceMs?: number }} [opts]
+ * @param {{ cuts?: number[], timelinePath?: string, musicPath?: string, beatsPath?: string, events?: 'cuts'|'accents'|'both', bpm?: number, toleranceMs?: number }} [opts]
  */
 export async function runRhythmProbeAsync(mediaPath, opts = {}) {
   const info = await probeMediaInfoAsync(mediaPath);
+  const tolMs = opts.toleranceMs ?? 35;
+  const eventsMode = opts.events ?? (info.hasVideo ? 'both' : 'cuts');
+  const wantCuts = eventsMode === 'cuts' || eventsMode === 'both';
+  const wantAccents = (eventsMode === 'accents' || eventsMode === 'both') && info.hasVideo;
+
   let cuts = Array.isArray(opts.cuts) ? opts.cuts.map(Number).filter((x) => Number.isFinite(x) && x >= 0) : null;
   let cutsSource = 'user_supplied';
-  if (!cuts && opts.timelinePath) {
+  if (wantCuts && !cuts && opts.timelinePath) {
     const tl = extractTimelineCuts(opts.timelinePath, { fps: info.fps || 30 });
     cuts = tl.cuts;
     cutsSource = `timeline:${tl.kind}`;
   }
-  let audioBuf = null;
 
-  if (!cuts) {
+  let audioBuf = null;
+  const needMediaAudio = !opts.beatsPath && !opts.musicPath;
+
+  if (wantCuts && !cuts) {
     if (!info.hasVideo) {
       return { status: 'INSUFFICIENT_DATA', reason: 'No cuts provided and input has no video stream for cut detection', findings: [] };
     }
-    if (!info.hasAudio) {
+    if (needMediaAudio && info.hasAudio) {
+      const r = await runAsync([
+        ...ffmpegArgv(), '-hide_banner', '-nostats', '-v', 'info', '-i', mediaPath,
+        '-filter_complex', '[0:v:0]scale=160:90,scdet=t=10[vout]',
+        '-map', '[vout]', '-f', 'null', '-',
+        '-map', '0:a:0', '-ac', '1', '-ar', String(SR), '-f', 'f32le', 'pipe:1',
+      ], { maxBuffer: 1 << 28 });
+
+      if (r.status === 0 && !/No such filter/i.test(r.stderr)) {
+        cuts = parseScdetCuts(r.stderr).map((c) => c.t);
+        cutsSource = 'auto_detected_scdet';
+        audioBuf = r.stdoutBuf;
+      } else {
+        const fbFps = Math.min(30, Math.max(12, Math.round(info.fps || 24)));
+        const fb = await runAsync([
+          ...ffmpegArgv(), '-v', 'error', '-i', mediaPath,
+          '-vf', `fps=${fbFps},scale=240:135`, '-f', 'rawvideo', '-pix_fmt', 'gray', '-',
+        ]);
+        if (fb.status !== 0) {
+          return { status: 'INSUFFICIENT_DATA', reason: 'Failed to decode video for cut detection', findings: [] };
+        }
+        cuts = detectHardCutsFromGrayBuf(fb.stdoutBuf, fbFps);
+        cutsSource = 'auto_detected_hard_cuts';
+      }
+    } else {
       const r = await runAsync([
         ...ffmpegArgv(), '-hide_banner', '-nostats', '-v', 'info', '-i', mediaPath,
         '-vf', 'scale=160:90,scdet=t=10', '-f', 'null', '-',
@@ -445,55 +548,179 @@ export async function runRhythmProbeAsync(mediaPath, opts = {}) {
         cuts = detectHardCutsFromGrayBuf(fb.stdoutBuf, fbFps);
         cutsSource = 'auto_detected_hard_cuts';
       }
+    }
+  }
+
+  // Resolve beat grid from beatsPath, musicPath, or mediaPath audio
+  let grid = null;
+  let beatMap = null;
+  let beatSource = 'unknown';
+  let onsetsCount = 0;
+
+  if (opts.beatsPath) {
+    beatMap = loadBeatMap(opts.beatsPath);
+    beatSource = 'beats_file';
+    grid = gridFromBeatMap(beatMap, beatSource);
+  } else if (opts.musicPath) {
+    const decoded = await decodeMonoPcm(opts.musicPath);
+    const resolved = resolveBeatGridFromSamples(decoded.samples, {
+      bpm: opts.bpm,
+      fps: info.fps || 30,
+      duration: decoded.duration,
+      sourceLabel: 'music_path',
+    });
+    grid = resolved.grid;
+    beatMap = resolved.beatMap;
+    beatSource = resolved.beatSource;
+    onsetsCount = resolved.onsetsCount ?? 0;
+  } else {
+    if (!info.hasAudio) {
       return {
         status: 'INSUFFICIENT_DATA',
         reason: 'Input media has no audio stream to reconstruct beat grid',
         cuts_source: cutsSource,
-        cuts,
+        cuts: cuts ?? [],
         findings: [],
       };
     }
-
-    const r = await runAsync([
-      ...ffmpegArgv(), '-hide_banner', '-nostats', '-v', 'info', '-i', mediaPath,
-      '-filter_complex', '[0:v:0]scale=160:90,scdet=t=10[vout]',
-      '-map', '[vout]', '-f', 'null', '-',
-      '-map', '0:a:0', '-ac', '1', '-ar', String(SR), '-f', 'f32le', 'pipe:1',
-    ], { maxBuffer: 1 << 28 });
-
-    if (r.status === 0 && !/No such filter/i.test(r.stderr)) {
-      cuts = parseScdetCuts(r.stderr).map((c) => c.t);
-      cutsSource = 'auto_detected_scdet';
-      audioBuf = r.stdoutBuf;
-    } else {
-      const fbFps = Math.min(30, Math.max(12, Math.round(info.fps || 24)));
-      const fb = await runAsync([
+    if (!audioBuf) {
+      const audioRun = await runAsync([
         ...ffmpegArgv(), '-v', 'error', '-i', mediaPath,
-        '-vf', `fps=${fbFps},scale=240:135`, '-f', 'rawvideo', '-pix_fmt', 'gray', '-',
+        '-ac', '1', '-ar', String(SR), '-f', 'f32le', '-',
       ]);
-      if (fb.status !== 0) {
-        return { status: 'INSUFFICIENT_DATA', reason: 'Failed to decode video for cut detection', findings: [] };
-      }
-      cuts = detectHardCutsFromGrayBuf(fb.stdoutBuf, fbFps);
-      cutsSource = 'auto_detected_hard_cuts';
+      audioBuf = audioRun.status === 0 ? audioRun.stdoutBuf : null;
     }
-  } else if (!info.hasAudio) {
+    if (!audioBuf || audioBuf.length < SR * 2 * 4) {
+      return {
+        status: 'INSUFFICIENT_DATA',
+        reason: 'Audio stream too short or failed to decode',
+        cuts_source: cutsSource,
+        findings: [],
+      };
+    }
+    const samples = pcmFromF32le(audioBuf);
+    const resolved = resolveBeatGridFromSamples(samples, {
+      bpm: opts.bpm,
+      fps: info.fps || 30,
+      duration: info.duration,
+    });
+    grid = resolved.grid;
+    beatMap = resolved.beatMap;
+    beatSource = resolved.beatSource;
+    onsetsCount = resolved.onsetsCount ?? 0;
+  }
+
+  if (!grid) {
     return {
       status: 'INSUFFICIENT_DATA',
-      reason: 'Input media has no audio stream to reconstruct beat grid',
+      reason: `Could not reconstruct beat grid (only ${onsetsCount} bass onsets detected)`,
       cuts_source: cutsSource,
-      cuts,
       findings: [],
     };
   }
 
-  if (!audioBuf) {
-    const audioRun = await runAsync([
-      ...ffmpegArgv(), '-v', 'error', '-i', mediaPath,
-      '-ac', '1', '-ar', String(SR), '-f', 'f32le', '-',
-    ]);
-    audioBuf = audioRun.status === 0 ? audioRun.stdoutBuf : null;
+  // Extract visual accents if requested and video exists
+  let accentScan = null;
+  if (wantAccents) {
+    accentScan = await extractVisualAccentsAsync(mediaPath, { info });
   }
 
-  return finalizeRhythmResult(cuts, cutsSource, audioBuf, opts);
+  const cutList = wantCuts && Array.isArray(cuts) ? cuts : [];
+  const accentList = wantAccents && accentScan ? accentScan.accents : [];
+
+  const hasEnoughCuts = wantCuts && cutList.length >= 2;
+  const hasEnoughAccents = wantAccents && accentList.length >= 2;
+
+  if (eventsMode === 'cuts' && !hasEnoughCuts) {
+    return {
+      status: 'INSUFFICIENT_DATA',
+      reason: `Need >= 2 cuts to evaluate beat alignment (got ${cutList.length})`,
+      cuts_source: cutsSource,
+      cuts: cutList,
+      findings: [],
+    };
+  }
+  if (eventsMode === 'accents' && !hasEnoughAccents) {
+    return {
+      status: 'INSUFFICIENT_DATA',
+      reason: `Need >= 2 visual accents to evaluate beat alignment (got ${accentList.length})`,
+      events_mode: eventsMode,
+      findings: [],
+    };
+  }
+  if (eventsMode === 'both' && !hasEnoughCuts && !hasEnoughAccents) {
+    return {
+      status: 'INSUFFICIENT_DATA',
+      reason: `Need >= 2 cuts or visual accents to evaluate beat alignment (cuts=${cutList.length}, accents=${accentList.length})`,
+      cuts_source: cutsSource,
+      cuts: cutList,
+      findings: [],
+    };
+  }
+
+  const findings = [];
+  const cutScore = hasEnoughCuts ? scoreBeatAlignment(cutList, grid, tolMs, info.fps || null) : null;
+  if (cutScore && (cutScore.medianOffsetMs > tolMs || cutScore.onBeatRatio < 0.7)) {
+    findings.push({
+      code: 'rhythm.off_beat',
+      at: cutScore.worstCuts[0]?.cutSec ?? null,
+      message: `Median cut-to-beat offset ${cutScore.medianOffsetMs}ms (tol ${tolMs}ms), on-beat ratio ${Math.round(cutScore.onBeatRatio * 100)}%`,
+    });
+  }
+
+  const downbeat = hasEnoughCuts && beatMap?.bars?.length
+    ? computeDownbeatRatio(cutList, beatMap.bars, tolMs)
+    : null;
+  if (downbeat && downbeat.onDownbeatRatio < 0.5) {
+    findings.push({
+      code: 'rhythm.downbeat_ratio',
+      at: null,
+      message: `Only ${Math.round(downbeat.onDownbeatRatio * 100)}% of cuts (${downbeat.onDownbeatCount}/${downbeat.totalCuts}) land on bar downbeats`,
+    });
+  }
+
+  const accentScore = hasEnoughAccents
+    ? scoreAccentAlignment(accentList, grid, { toleranceMs: tolMs, fps: accentScan?.fps || info.fps || 30 })
+    : null;
+  if (accentScore && (accentScore.medianOffsetMs > tolMs || accentScore.onBeatRatio < 0.6)) {
+    findings.push({
+      code: 'rhythm.accent_off_beat',
+      at: accentScore.worstAccents[0]?.accentSec ?? null,
+      message: `Median visual-accent offset ${accentScore.medianOffsetMs}ms (tol ${tolMs}ms), on-beat ratio ${Math.round(accentScore.onBeatRatio * 100)}% (${accentScore.onBeatCount}/${accentScore.totalAccents})`,
+    });
+  }
+
+  const dropHit = wantAccents && beatMap?.drop
+    ? checkDropHit(accentList, beatMap.drop, grid.period)
+    : null;
+  if (dropHit && dropHit.checked && !dropHit.hit) {
+    findings.push({
+      code: 'rhythm.drop_miss',
+      at: dropHit.dropSec,
+      message: `Musical drop at ${dropHit.dropSec}s missed: no top-10% visual accent within +-1 beat (${Math.round((dropHit.windowSec ?? grid.period) * 1000)}ms)`,
+    });
+  }
+
+  return {
+    status: 'OK',
+    bpm: grid.bpm,
+    beat_period_sec: Number(grid.period.toFixed(5)),
+    beat_phase_sec: Number(grid.phase.toFixed(4)),
+    beat_source: beatSource,
+    events_mode: eventsMode,
+    cuts_source: wantCuts ? cutsSource : null,
+    tolerance_ms: tolMs,
+    ...(cutScore ?? {
+      medianOffsetMs: accentScore?.medianOffsetMs ?? 0,
+      p90OffsetMs: accentScore?.p90OffsetMs ?? 0,
+      onBeatRatio: accentScore?.onBeatRatio ?? 0,
+      onBeatCount: accentScore?.onBeatCount ?? 0,
+      totalCuts: cutList.length,
+      worstCuts: [],
+    }),
+    ...(accentScore ? { accents: accentScore } : {}),
+    ...(dropHit ? { dropHit } : {}),
+    ...(downbeat ? { downbeat } : {}),
+    findings,
+  };
 }

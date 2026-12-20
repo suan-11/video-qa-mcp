@@ -1,6 +1,6 @@
 {
   "name": "@suan-11/video-qa-mcp",
-  "version": "0.3.0",
+  "version": "0.5.0",
   "description": "Engine-agnostic video QA, beat alignment, fact-table verification, and two-stage blind review MCP server & CLI.",
   "type": "module",
   "license": "MIT",

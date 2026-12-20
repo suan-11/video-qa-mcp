@@ -267,10 +267,32 @@ export const PLATFORM_SAFE_ZONES = {
   bilibili: {
     orientation: 'landscape',
     zones: {
-      top: [0, 0, 1, 0.10],
-      bottom: [0, 0.88, 1, 1],
-      left: [0, 0.10, 0.05, 0.88],
-      right: [0.95, 0.10, 1, 0.88],
+      top_danmaku: [0, 0, 1, 0.12],
+      bottom_bar: [0, 0.90, 1, 1],
+    },
+  },
+  douyin: {
+    orientation: 'portrait',
+    zones: {
+      top: [0, 0, 1, 0.13],
+      bottom: [0, 0.77, 1, 1],
+      right: [0.84, 0.42, 1, 0.80],
+    },
+  },
+  xiaohongshu: {
+    orientation: 'portrait',
+    zones: {
+      top: [0, 0, 1, 0.11],
+      bottom: [0, 0.80, 1, 1],
+      right: [0.86, 0.55, 1, 0.82],
+    },
+  },
+  channels: {
+    orientation: 'portrait',
+    zones: {
+      top: [0, 0, 1, 0.12],
+      bottom: [0, 0.76, 1, 1],
+      right: [0.84, 0.45, 1, 0.80],
     },
   },
 };
@@ -280,12 +302,12 @@ export const PLATFORM_SAFE_ZONES = {
  * @param {'none'|'auto'|'portrait'|'landscape'|string|undefined} mode
  * @param {number|null|undefined} width
  * @param {number|null|undefined} height
- * @param {'none'|'tiktok'|'reels'|'shorts'|'youtube'|'bilibili'|string|undefined} [platform]
- * @returns {'portrait'|'landscape'|'tiktok'|'reels'|'shorts'|'youtube'|'bilibili'|null}
+ * @param {'none'|'tiktok'|'reels'|'shorts'|'youtube'|'bilibili'|'douyin'|'xiaohongshu'|'channels'|string|undefined} [platform]
+ * @returns {'portrait'|'landscape'|'tiktok'|'reels'|'shorts'|'youtube'|'bilibili'|'douyin'|'xiaohongshu'|'channels'|null}
  */
 export function resolveSafeZoneProfile(mode, width, height, platform) {
   if (platform && platform !== 'none' && Object.prototype.hasOwnProperty.call(PLATFORM_SAFE_ZONES, platform)) {
-    return /** @type {'tiktok'|'reels'|'shorts'|'youtube'|'bilibili'} */ (platform);
+    return /** @type {'tiktok'|'reels'|'shorts'|'youtube'|'bilibili'|'douyin'|'xiaohongshu'|'channels'} */ (platform);
   }
   if (!mode || mode === 'none') return null;
   if (mode === 'portrait' || mode === 'landscape') return mode;
@@ -296,10 +318,12 @@ export function resolveSafeZoneProfile(mode, width, height, platform) {
 }
 
 /**
- * Detect high-contrast foreground edge intrusion inside platform UI safe-zone margins
+ * Detect text-like high-contrast glyph clusters inside platform UI safe-zone margins
  * using the already-decoded grayscale frame buffer (zero extra FFmpeg passes).
+ * Filters out single straight window borders and horizontal taskbar lines to avoid
+ * false positives on desktop screen recordings.
  * @param {Uint8Array} rawGray
- * @param {{ w?: number, h?: number, fps?: number, profile?: 'portrait'|'landscape'|'tiktok'|'reels'|'shorts'|'youtube'|'bilibili'|string, edgeThresh?: number, maxEdgeShare?: number }} [opts]
+ * @param {{ w?: number, h?: number, fps?: number, profile?: string, edgeThresh?: number, maxEdgeShare?: number }} [opts]
  */
 export function analyzeSafeZones(rawGray, opts = {}) {
   const w = opts.w ?? FRAME_W;
@@ -361,20 +385,28 @@ export function analyzeSafeZones(rawGray, opts = {}) {
       const yStart = Math.max(1, z.y0);
       const xEnd = Math.min(w, z.x1);
       const yEnd = Math.min(h, z.y1);
-      let edges = 0;
+      let textEdges = 0;
       let total = 0;
+      const winHalf = 8; // 16px horizontal glyph-stroke window
+      const rowSpan = Math.max(0, xEnd - xStart);
+      const hEdge = new Uint8Array(rowSpan);
       for (let y = yStart; y < yEnd; y++) {
         const row = base + y * w;
-        const prevRow = base + (y - 1) * w;
-        for (let x = xStart; x < xEnd; x++) {
-          const cur = rawGray[row + x];
-          const dx = Math.abs(cur - rawGray[row + x - 1]);
-          const dy = Math.abs(cur - rawGray[prevRow + x]);
-          if (dx >= edgeThresh || dy >= edgeThresh) edges++;
+        for (let i = 0; i < rowSpan; i++) {
+          const x = xStart + i;
+          hEdge[i] = Math.abs(rawGray[row + x] - rawGray[row + x - 1]) >= edgeThresh ? 1 : 0;
+        }
+        // Prefix sum of horizontal stroke crossings per row to distinguish text glyphs (>=3 strokes in 16px) from single straight borders
+        let winCount = 0;
+        for (let i = 0; i < Math.min(rowSpan, winHalf); i++) winCount += hEdge[i];
+        for (let i = 0; i < rowSpan; i++) {
+          if (i + winHalf < rowSpan) winCount += hEdge[i + winHalf];
+          if (i - winHalf - 1 >= 0) winCount -= hEdge[i - winHalf - 1];
+          if (hEdge[i] && winCount >= 3) textEdges++;
           total++;
         }
       }
-      const share = total > 0 ? edges / total : 0;
+      const share = total > 0 ? textEdges / total : 0;
       const st = stats[name];
       if (share > st.peakShare) {
         st.peakShare = Number(share.toFixed(4));

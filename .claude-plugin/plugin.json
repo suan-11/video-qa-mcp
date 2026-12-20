@@ -1,6 +1,6 @@
 {
   "name": "video-qa-mcp",
-  "version": "0.3.0",
+  "version": "0.5.0",
   "description": "Zero-dependency cross-engine video QA, beat alignment, fact verification, and two-stage isolated blind review for Remotion, HyperFrames, raea, Manim, Motion Canvas, and FFmpeg.",
   "author": {
     "name": "suan-11",

@@ -10,7 +10,9 @@ AI coding agents can now generate videos with Remotion, HyperFrames, or Manim, b
 - **Dead PPT holds** (`density.static_span` > 3.5s, `density.sparse_windows` > 25%)
 - **Mid-video black flashes & silent audio** (`black.mid_film`, `audio.silent`)
 - **Uniform drift without visual punctuation** (`motion.uniform_drift`) or **1/3 screen clutter** (`motion.crowded_area`)
-- **Off-beat cuts** (`rhythm.off_beat` via low-frequency bass onset least-squares fitting)
+- **Weak opening 0–3s hooks & mid-video drop-offs** (`hook.late_payoff`, `hook.text_card`, `hook.black_flash`, `hook.freeze`, `hook.silent_open`, `attention.valley`, `ending.dead_tail`)
+- **Weak thumbnails & 4:3 / 9:16 crop cutoffs** (`cover.low_contrast`, `cover.small_subject`, `cover.crop_cutoff`, `cover.hook_mismatch`, `reframe.subject_cropped`)
+- **Off-beat cuts, visual accents & missed musical drops** (pre-render `beats.json` export via `beat_map`, plus `rhythm.off_beat`, `rhythm.accent_off_beat`, `rhythm.drop_miss`, `rhythm.downbeat_ratio`)
 - **Hallucinated numbers in subtitles/scripts** (`facts.unverified_number` vs `FACTS.md`)
 - **Self-grading bias** (two-stage `review_blind`: anonymous contact-sheet inspection before revealing the brief)
 
@@ -46,9 +48,16 @@ args = ["-y", "@suan-11/video-qa-mcp"]
 
 ### Standalone CLI (GitHub Actions / Local)
 ```sh
-npx @suan-11/video-qa-mcp gate --strict out.mp4 --platform tiktok --timeline scenes.json --captions captions.json --facts FACTS.md --external-report check.json
+npx @suan-11/video-qa-mcp beats bgm.wav -o src/beats.json --fps 60
+npx @suan-11/video-qa-mcp hook --strict out.mp4 --max-payoff 1.0
+npx @suan-11/video-qa-mcp attention --strict out.mp4
+npx @suan-11/video-qa-mcp cover cover.png --video out.mp4 --title "Your video title" --strict
+npx @suan-11/video-qa-mcp reframe out.mp4 --strict
+npx @suan-11/video-qa-mcp compare v1.mp4 v2.mp4 --platform bilibili --rhythm
+npx @suan-11/video-qa-mcp calibrate out.mp4 retention.csv -o .video-qa/calibration.json
+npx @suan-11/video-qa-mcp gate out.mp4 --release --platform bilibili --beats src/beats.json --cover cover.png --captions captions.json --facts FACTS.md --external-report check.json
 npx @suan-11/video-qa-mcp check --strict out.mp4 --expect-size 1920x1080 --expect-fps 60 --expect-audio required --platform youtube
-npx @suan-11/video-qa-mcp rhythm --strict out.mp4 --timeline scenes.json
+npx @suan-11/video-qa-mcp rhythm --strict out.mp4 --beats src/beats.json --events both
 npx @suan-11/video-qa-mcp captions --strict out.mp4 captions.json --fps 30
 npx @suan-11/video-qa-mcp facts FACTS.md captions.json src/Video.tsx render.json index.html scene.py --waivers .video-qa/waivers.json --strict
 npx @suan-11/video-qa-mcp blind prepare out.mp4
@@ -94,16 +103,22 @@ node bin/video-qa-mcp.mjs score attention.json --strict --json
 
 Video scoring samples frames with FFmpeg and compares motion over a 0.15-second lookback. Supply a complete timeline of `pressure`, `hold`, `release`, and `residue` events to score rhythm. A normalized `focus` box on an event enables focus scoring. Missing evidence is reported as unmeasured. Strict mode applies the original attention-rhythm verdict, including the opening and release-wave checks. Complexity and repetition remain informational. The attention score measures visual saliency as a proxy for attention.
 
-## 6 MCP Tools
+## 12 MCP Tools
 
 | Tool | Purpose | Key Output |
 |---|---|---|
+| `beat_map` | Export pre-render beat map (`video-qa.beats/1`) from BGM audio/video: BPM, downbeats, bars, 8-bar phrases, musical drop, and exact frame numbers | `{ ok, bpm, period, phase, beats, bars, phrases, drop, warnings }` |
+| `qa_hook` | Opening 0–3s hook audit: late payoff, dark centered text/title card, black flash, freeze, dim/silent opening, and 0–100 `hookScore` (auto-reads `.video-qa/calibration.json`) | `{ ok, metrics: { firstPayoffSec, textCardTotalSec, hookScore, ... }, tiers, findings }` |
+| `qa_attention` | Per-second attention/retention prediction, top 3 drop-off risks, >2s stimulus valleys, >1.5s dead tail, audio dynamics & SFX coverage, and whole-video RGB brightness/color | `{ ok, attentionScore, deadTailSec, valleys, dropOffRisks, audioDynamics, sfxCoverage, color, curve, findings }` |
+| `qa_cover` | Thumbnail audit at 240px feed size: contrast, subject fill, 16:9→4:3 crop safety, title length, and optional 0–3s video hook consistency | `{ ok, metrics: { coverScore, contrastP90, subjectFillRatio, crop4x3LossRatio, hookMatch }, findings }` |
+| `qa_compare` | Deterministic A/B version comparison (`v1` vs `v2`) across readiness, hook, attention, findings diff, and per-second deltas | `{ verdict, v1, v2, deltas, fixedFindings, newFindings, perSecondAttentionDelta }` |
+| `qa_calibrate` | Import real B站/YouTube retention CSV/JSON, correlate drop-offs with per-second signals, and update `.video-qa/calibration.json` | `{ ok, opening3sDropPct, dropCorrelations, topRealDrops, accountThresholds, calibrationPath }` |
 | `qa_score` | Run standalone scoring on a video or sampled attention JSON | `{ ok, rhythmScore, focus, complexity, repetition }` |
-| `qa_video` | Single-pass FFmpeg decode check, black/freeze, event density, 1/3 area concurrency, C7 drift CV, EBU R128 loudness, optional `safe_zone` check, and expectation checks (`NOT_CHECKED` when omitted) | `{ ok, tiers: { floor, reflex, finish }, specs, motion, safeZone, findings }` |
-| `qa_rhythm` | Low-pass bass onset beat grid + least-squares refinement; auto-detects hard cuts via `scdet` if omitted | `{ ok, status, bpm, medianOffsetMs, onBeatRatio, worstCuts }` |
+| `qa_video` | Single-pass FFmpeg decode, black/freeze, event density, 1/3 area concurrency, C7 drift CV, platform loudness, text-cluster `safe_zone` (`tiktok`/`reels`/`shorts`/`youtube`/`bilibili`/`douyin`/`xiaohongshu`/`channels`), mobile text legibility (`render_json_path`), optional 9:16 `check_reframe`, and expectation checks | `{ ok, tiers, specs, motion, safeZone, reframe, textLegibility, findings }` |
+| `qa_rhythm` | Multi-band autocorrelation beat grid (or `beats_path` / `music_path`) + hard-cut & visual-accent alignment + musical drop hit + bar downbeat ratio | `{ ok, status, bpm, medianOffsetMs, onBeatRatio, worstCuts, accents, dropHit, downbeat }` |
 | `qa_captions` | Subtitle timing, overlap, EOF, weighted CPS, and 300–3400Hz speech-band voiceover alignment | `{ ok, cue_count, max_weighted_cps, silent_cues, unsubtitled_spans, findings }` |
 | `qa_facts` | Strips SRT/VTT cue numbers & timestamps, extracts JSX/TSX visible text & copy keys (ignoring layout/CSS props), and verifies numeric claims against `FACTS.md` | `{ ok, verified_count, unverified_count, unverified, scanned_code_files, unchecked_files }` |
-| `review_blind` | `prepare` -> extracts `opening_0_3s.jpg` + `contact_sheet.jpg` + SHA-256; `verify` -> checks hash, seals `blind.json` & 4 narrative checks (`question`, `causality`, `mapping`, `conclusion`). Pass `include_images: true` on `prepare`/`status` to return base64 JPEG MCP image blocks. | `{ requestId, status, artifacts, blind_instructions }` |
+| `review_blind` | Single or A/B (`compare_prepare`/`compare_verify`) isolated blind review with `opening_0_3s.jpg`, `contact_sheet.jpg`, `audio_profile.jpg`, optional `proxy_lowres.mp4`, viral `scorecard`, and multi-persona panel | `{ requestId, status, artifacts, scorecard, panelSummary, winner, blind_instructions }` |
 
 ## Agent Skill & MCP Prompts
 
@@ -114,8 +129,8 @@ Video scoring samples frames with FFmpeg and compares motion over a 0.15-second 
 ## Three-Tier Verdict Model & Waivers
 
 - **`floor`** (never waivable): `decode.corrupt`, `media.no_video`, `spec.*` mismatches, `waiver.invalid`, `captions.invalid_timing`
-- **`reflex`** (warns by default, fails under `--strict`, waivable in `.video-qa/waivers.json` with `judge + guard + reason >= 12 chars`): `black.mid_film`, `freeze.long_hold`, `audio.silent`, `density.static_span`, `density.sparse_windows`, `motion.crowded_area`, `motion.uniform_drift`, `layout.safe_zone_intrusion`, `rhythm.off_beat`, `facts.unverified_number`, `captions.past_eof`, `captions.overlap`, `captions.silent_cue`, `captions.unsubtitled_speech`
-- **`finish`** (telemetry only): `black.fade_in`, `black.fade_out`, `audio.loudness_offset`, `audio.lra_wide`, `motion.crowded_blocks`, `loop.seam_gap`, `captions.cps_too_high`, `waiver.house_style`
+- **`reflex`** (warns by default, fails under `--strict`, waivable in `.video-qa/waivers.json` with `judge + guard + reason >= 12 chars`): `black.mid_film`, `freeze.long_hold`, `audio.silent`, `density.static_span`, `density.sparse_windows`, `motion.crowded_area`, `motion.uniform_drift`, `layout.safe_zone_intrusion`, `rhythm.off_beat`, `rhythm.accent_off_beat`, `rhythm.drop_miss`, `hook.late_payoff`, `hook.text_card`, `hook.black_flash`, `hook.freeze`, `hook.silent_open`, `facts.unverified_number`, `captions.past_eof`, `captions.overlap`, `captions.silent_cue`, `captions.unsubtitled_speech`
+- **`finish`** (telemetry only): `black.fade_in`, `black.fade_out`, `audio.loudness_offset`, `audio.lra_wide`, `motion.crowded_blocks`, `loop.seam_gap`, `captions.cps_too_high`, `rhythm.downbeat_ratio`, `hook.dim_open`, `waiver.house_style`
 
 ## Run Tests, Typecheck & Before/After Demo
 
