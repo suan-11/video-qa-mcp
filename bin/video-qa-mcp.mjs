@@ -8,5 +8,5 @@ if (args.length === 0 || (args.length === 1 && args[0] === '--mcp')) {
   startMcpServer();
 } else {
   const code = await runCli(args);
-  process.exit(code);
+  process.exitCode = code;
 }
