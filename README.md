@@ -65,6 +65,14 @@ npx @suan-11/video-qa-mcp blind verify <requestId> --blind-report @blind.json --
 npx @suan-11/video-qa-mcp waivers .video-qa/waivers.json --add --judge external.error --rule text.contrast --guard "neon pill verified" --reason "Neon glow contrast verified manually on frame 12."
 ```
 
+`gate --release` enables strict checks and runs rhythm analysis. For fact checks, supply `--facts FACTS.md` with `--targets captions.json,src/Video.tsx` or use `--captions` as the default target. The CLI exits with code 2 for unsupported options, blank values or extra positional arguments.
+
+When a probe reports `INSUFFICIENT_DATA`, check the gate's `incompleteProbes` list. A preview can skip that probe and still pass with a reduced readiness score. Strict and release gates fail on insufficient data.
+
+For rhythm checks, `--beats` takes precedence over `--music` and `--bpm`. Explicit `--cuts` take precedence over `--timeline`. The `--events accents` mode skips both cut sources. The CLI lists any ignored options, and the rhythm JSON reports their MCP names in `ignoredInputs`. Cut-only scoring needs two distinct timestamps before the end of the video, or before the end of the audio for an audio-only input.
+
+When comparing versions, a missing measurement on one side cannot establish that an issue was fixed or introduced. If the incomplete probes differ and the floor counts match, the verdict is `MIXED`.
+
 ## Pairs With (Multi-Engine Compatibility)
 
 | Engine | Captions / Words | Fact Verification | Timeline Cuts | Upstream Report Ingestion |
@@ -103,6 +111,10 @@ node bin/video-qa-mcp.mjs score attention.json --strict --json
 
 Video scoring samples frames with FFmpeg and compares motion over a 0.15-second lookback. Supply a complete timeline of `pressure`, `hold`, `release`, and `residue` events to score rhythm. A normalized `focus` box on an event enables focus scoring. Missing evidence is reported as unmeasured. Strict mode applies the original attention-rhythm verdict, including the opening and release-wave checks. Complexity and repetition remain informational. The attention score measures visual saliency as a proxy for attention.
 
+For an existing attention report, omit `--events` to use its embedded timeline. An explicit events file overrides it. An empty array leaves rhythm unmeasured, while JSON `null` is invalid.
+
+When present, sample `concentration`, `focusShare` and both `hotspot` coordinates must be numbers from 0 to 1. A `focus` rectangle needs finite coordinates and positive width and height. Omit unavailable measurements or use `null`.
+
 ## 12 MCP Tools
 
 | Tool | Purpose | Key Output |
@@ -132,10 +144,15 @@ Video scoring samples frames with FFmpeg and compares motion over a 0.15-second 
 - **`reflex`** (warns by default, fails under `--strict`, waivable in `.video-qa/waivers.json` with `judge + guard + reason >= 12 chars`): `black.mid_film`, `freeze.long_hold`, `audio.silent`, `density.static_span`, `density.sparse_windows`, `motion.crowded_area`, `motion.uniform_drift`, `layout.safe_zone_intrusion`, `rhythm.off_beat`, `rhythm.accent_off_beat`, `rhythm.drop_miss`, `hook.late_payoff`, `hook.text_card`, `hook.black_flash`, `hook.freeze`, `hook.silent_open`, `facts.unverified_number`, `captions.past_eof`, `captions.overlap`, `captions.silent_cue`, `captions.unsubtitled_speech`
 - **`finish`** (telemetry only): `black.fade_in`, `black.fade_out`, `audio.loudness_offset`, `audio.lra_wide`, `motion.crowded_blocks`, `loop.seam_gap`, `captions.cps_too_high`, `rhythm.downbeat_ratio`, `hook.dim_open`, `waiver.house_style`
 
+An explicit `--waivers` file must exist. Waiver targets match the exact file. In `.video-qa/waivers.json`, resolve `target` from the project root. In other directories, resolve it from the waiver file's directory. A waiver for `subs/cut.srt` leaves `archive/subs/cut.srt` unchanged.
+
+Waiving `external.error` or `external.warn` requires a specific `rule`. A missing or malformed external report, an explicit failure from the external checker, or a missing fact-check target always blocks the gate.
+
 ## Run Tests, Typecheck & Before/After Demo
 
 ```sh
 npm run check
+npm run test:pack
 npm run demo
 ```
 

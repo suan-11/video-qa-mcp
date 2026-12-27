@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { loadExternalReport } from '../src/lib/external-reports.mjs';
+import { checkRenderJsonTextLegibility, loadExternalReport } from '../src/lib/external-reports.mjs';
 import { applyWaiversAndSummarize, isGatePassing } from '../src/lib/tiers.mjs';
 
 export async function run() {
@@ -96,6 +96,94 @@ export async function run() {
     assert.equal(hfRes.findings[0].detail.rule, 'text-overflow');
     assert.equal(hfRes.findings[0].detail.domain, 'layout');
     assert.equal(hfRes.findings[1].code, 'external.warn');
+
+    const readReport = (doc) => {
+      writeFileSync(hfPath, JSON.stringify(doc));
+      return loadExternalReport(hfPath);
+    };
+    // An explicit failure belongs to the run even when there is no unwaived rule.
+    for (const doc of [
+      { ok: false, lint: { ok: true } },
+      { ok: false, fps: 30, findings: [] },
+      { ok: false, lint: { errors: ['failed'] } },
+      { ok: true, layout: { ok: false, warnings: ['incomplete'] } },
+    ]) {
+      const failed = readReport(doc);
+      assert.equal(failed.ok, false);
+      assert.ok(failed.summary.error > 0);
+      assert.equal(isGatePassing(applyWaiversAndSummarize(failed.findings).tiers), false);
+    }
+    assert.equal(readReport({ ok: true, lint: { ok: true } }).ok, true);
+    assert.equal(readReport({ ok: true, lint: { warnings: ['review'] } }).ok, true);
+
+    // Run errors cannot be hidden by an empty result or a rule waiver.
+    for (const { engine, base } of [
+      { engine: 'raea', base: { fps: 30, findings: [] } },
+      { engine: 'hyperframes', base: { ok: true, lint: { ok: true } } },
+    ]) {
+      for (const errors of [['Renderer exited'], [{ message: 'Renderer exited', level: 'warn' }]]) {
+        const failed = readReport({ ...base, errors });
+        assert.equal(failed.engine, engine);
+        assert.equal(failed.ok, false);
+        assert.ok(failed.summary.error > 0);
+        const judged = applyWaiversAndSummarize(failed.findings);
+        assert.equal(isGatePassing(judged.tiers), false);
+        assert.match(judged.findings.find(f => f.code === 'external.report_failed').message, /Renderer exited/);
+      }
+      assert.equal(readReport({ ...base, errors: [] }).ok, true);
+      for (const errors of ['failed', null, [null], [false], [' '], [{}]]) {
+        assert.equal(readReport({ ...base, errors }).findings[0].code, 'external.invalid_report');
+      }
+    }
+    for (const extra of [{ passed: [] }, { fps: 30 }, { passed: ['lint'], fps: 30 }]) {
+      const mixed = readReport({
+        ...extra, findings: [], ok: true, layout: { ok: false, errors: [{ rule: 'clip', message: 'clipped' }] },
+      });
+      assert.equal(mixed.engine, 'hyperframes');
+      assert.equal(mixed.ok, false);
+      const judged = applyWaiversAndSummarize(mixed.findings, undefined, new Map([['external.error', new Set(['clip'])]]));
+      assert.equal(judged.tiers.reflex.waived, 1);
+      assert.equal(isGatePassing(judged.tiers), false);
+    }
+    assert.equal(readReport({ passed: [], findings: [], layout: { ok: false } }).findings[0].code, 'external.invalid_report');
+    assert.equal(readReport({ passed: ['layout'], findings: [] }).engine, 'raea');
+    const rootIssues = readReport({
+      ok: true, lint: { ok: true }, findings: [{ rule: 'clip', level: 'error' }], warnings: ['review'],
+    });
+    assert.equal(rootIssues.ok, false);
+    assert.deepEqual(rootIssues.summary, { error: 1, warn: 1, note: 0, passed: 1 });
+    // Bad field types must not throw during coercion or turn an error into an informational note.
+    const badField = { toString: 0 };
+    for (const field of [
+      { level: ' ', severity: 'error' }, { severity: [] }, { level: badField },
+      { rule: badField }, { message: badField }, { at: badField },
+    ]) {
+      const result = readReport({ ok: true, layout: { findings: [{ rule: 'clip', message: 'clipped', ...field }] } });
+      assert.equal(result.findings[0].code, 'external.invalid_report');
+      assert.equal(isGatePassing(applyWaiversAndSummarize(result.findings).tiers), false);
+    }
+    for (const doc of [
+      { ok: true, lint: {} }, { ok: true, lint: null }, { ok: true, lint: { ok: true, errors: 'failure' } },
+      { ok: true, layout: { ok: false, message: badField } },
+      { fps: 30, findings: [null] }, { fps: 30, findings: [{}] },
+      { passed: [], fps: badField, findings: [] },
+      { fps: 30, findings: [{ check: 'clip', level: 'error', says: badField }] },
+      { fps: 30, findings: [{ check: 'clip', level: 'error', frames: [badField] }] },
+      { fps: 30, findings: [{ check: 'clip', level: 'error', frames: [null] }] },
+    ]) {
+      assert.equal(readReport(doc).findings[0].code, 'external.invalid_report');
+    }
+    const timed = readReport({
+      passed: [], fps: '30', findings: [{ check: 'clip', level: 'warn', frames: ['60', 90] }],
+    });
+    assert.equal(timed.engine, 'raea');
+    assert.equal(timed.findings[0].at, 2);
+    for (const doc of [{}, { height: 1080, frames: [] }, { height: 1080, frames: [null] }]) {
+      writeFileSync(hfPath, JSON.stringify(doc));
+      const legibility = checkRenderJsonTextLegibility(hfPath);
+      assert.equal(legibility.checked, false);
+      assert.equal(legibility.findings[0].code, 'external.invalid_report');
+    }
 
     const aiPath = path.join(tmp, 'ai-anim-check.json');
     const report = {

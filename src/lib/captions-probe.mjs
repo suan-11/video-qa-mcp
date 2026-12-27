@@ -26,6 +26,7 @@ export function parseSubtitleCues(text, ext = '.srt') {
  * @returns {Array<{ t: number, rms: number, db: number }>}
  */
 export function computeSpeechEnvelope(samples, sr = SR, hop = HOP) {
+  if (!(sr > 0) || !Number.isFinite(sr) || !Number.isInteger(hop) || hop < 1) throw new Error('Invalid sample rate or hop size');
   if (!samples || samples.length < hop) return [];
   // 1-pole HPF (~300Hz) & LPF (~3400Hz)
   const dt = 1 / sr;
@@ -90,7 +91,9 @@ export function analyzeCaptionsAlignment(cues, envelope, opts = {}) {
   const unsubtitledSpans = [];
 
   // Stage 1: raw item timing & EOF checks
-  const validRawItems = [];
+  if (!rawItems.some(c => c.text?.trim())) {
+    findings.push({ code: 'captions.empty', at: null, message: 'No subtitle text found in the supplied captions' });
+  }
   for (let i = 0; i < rawItems.length; i++) {
     const c = rawItems[i];
     if (!Number.isFinite(c.start) || !Number.isFinite(c.end) || c.start < 0 || c.end <= c.start) {
@@ -115,7 +118,6 @@ export function analyzeCaptionsAlignment(cues, envelope, opts = {}) {
         message: `Cue #${c.index} ends at ${c.end.toFixed(2)}s past media duration ${duration.toFixed(2)}s`,
       });
     }
-    validRawItems.push(c);
   }
 
   // Stage 2: grouped cue overlap & reading speed checks
@@ -151,12 +153,16 @@ export function analyzeCaptionsAlignment(cues, envelope, opts = {}) {
     const p85Db = activeDbs.length ? activeDbs[Math.floor(activeDbs.length * 0.85)] : -60;
     const speechThreshDb = Math.max(-42, Math.min(-24, p85Db - 14));
 
-    // Check silent cues
-    for (const c of cues) {
-      if (!Number.isFinite(c.start) || !Number.isFinite(c.end) || c.end - c.start < minSilentCueSec) continue;
-      const frames = envelope.filter((e) => e.t >= c.start && e.t <= c.end);
-      if (!frames.length) continue;
-      const peakDb = Math.max(...frames.map((f) => f.db));
+    // Only non-empty, valid cues cover speech. Walk the sorted timeline once.
+    const timed = cues.filter(c => c.text?.trim() && Number.isFinite(c.start) && Number.isFinite(c.end) &&
+      c.start >= 0 && c.end > c.start).sort((a, b) => a.start - b.start);
+    let frame = 0;
+    for (const c of timed) {
+      if (c.end - c.start < minSilentCueSec) continue;
+      while (frame < envelope.length && envelope[frame].t < c.start) frame++;
+      let peakDb = -Infinity;
+      for (let j = frame; j < envelope.length && envelope[j].t <= c.end; j++) peakDb = Math.max(peakDb, envelope[j].db);
+      if (!Number.isFinite(peakDb)) continue;
       if (peakDb < speechThreshDb) {
         silentCues.push({ index: c.index, start: c.start, end: c.end, peakDb: Number(peakDb.toFixed(1)) });
         findings.push({
@@ -168,7 +174,11 @@ export function analyzeCaptionsAlignment(cues, envelope, opts = {}) {
     }
 
     // Check unsubtitled sustained speech (0.3s cue boundary grace padding)
-    const covered = (t) => cues.some((c) => Number.isFinite(c.start) && Number.isFinite(c.end) && t >= c.start - 0.3 && t <= c.end + 0.3);
+    let cueIndex = 0;
+    const covered = (t) => {
+      while (cueIndex < timed.length && timed[cueIndex].end + 0.3 < t) cueIndex++;
+      return cueIndex < timed.length && t >= timed[cueIndex].start - 0.3;
+    };
     const frameStep = envelope.length >= 2 ? Math.max(0.05, envelope[1].t - envelope[0].t) : 0.1;
     let spanStart = null;
     let spanEnd = null;
@@ -232,19 +242,29 @@ export async function runCaptionsProbeAsync(mediaPath, captionsPath, opts = {}) 
   });
 
   let envelope = null;
+  let decodeError = '';
   if (info.hasAudio) {
     const r = await runAsync([
-      ...ffmpegArgv(), '-v', 'error', '-i', mediaPath,
+      ...ffmpegArgv(), '-v', 'error', '-xerror', '-i', mediaPath,
       '-ac', '1', '-ar', String(SR), '-f', 'f32le', '-',
     ], { maxBuffer: 1 << 28 });
-    if (r.status === 0 && r.stdoutBuf.length >= SR * 0.5 * 4) {
+    if (r.status === 0 && r.stdoutBuf.length >= 4 && r.stdoutBuf.length % 4 === 0) {
       const count = Math.floor(r.stdoutBuf.length / 4);
       const samples = new Float32Array(count);
       for (let i = 0; i < count; i++) samples[i] = r.stdoutBuf.readFloatLE(i * 4);
-      envelope = computeSpeechEnvelope(samples, SR, HOP);
+      envelope = computeSpeechEnvelope(samples, SR, Math.min(HOP, count));
+    } else {
+      decodeError = r.stderr.trim().slice(-1000) || 'No complete audio samples were decoded';
     }
   }
 
+  const result = analyzeCaptionsAlignment(parsed.cues, envelope, {
+    duration: info.duration, minUnsubtitledSec: opts.minUnsubtitledSec, rawItems: parsed.rawItems,
+  });
+  if (decodeError) {
+    result.status = 'DECODE_FAILED';
+    result.findings.push({ code: 'decode.corrupt', at: null, message: `Caption audio decoding failed: ${decodeError}` });
+  }
   return {
     media_path: mediaPath,
     captions_path: captionsPath,
@@ -252,10 +272,7 @@ export async function runCaptionsProbeAsync(mediaPath, captionsPath, opts = {}) 
     detected_format: parsed.format,
     granularity_applied: parsed.granularityApplied,
     raw_item_count: parsed.rawItems.length,
-    ...analyzeCaptionsAlignment(parsed.cues, envelope, {
-      duration: info.duration,
-      minUnsubtitledSec: opts.minUnsubtitledSec,
-      rawItems: parsed.rawItems,
-    }),
+    speech_alignment: envelope ? 'measured' : info.hasAudio ? 'decode_failed' : 'no_audio',
+    ...result,
   };
 }

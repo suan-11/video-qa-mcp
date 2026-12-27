@@ -1,7 +1,7 @@
 // @ts-check
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { atomicWriteJson } from './proc.mjs';
+import { assertDistinctOutput, atomicWriteJson } from './proc.mjs';
 import { runAttentionProbeAsync } from './attention-probe.mjs';
 
 export const CALIBRATION_PROTOCOL = 'video-qa.calibration/1';
@@ -13,7 +13,7 @@ const r2 = (x) => Number(x.toFixed(2));
  * Supports:
  *   - CSV with headers like `second,retention`, `time,retention`, `时间,留存率`, `percent,retention`
  *   - JSON array `[{ sec|time|second|percent, retention|value }]` or `{ curve|points: [...] }`
- * Returns per-second normalized retention in [0, 100] covering 0..secCount-1.
+ * Returns normalized retention at integer seconds and the last measured endpoint, if later.
  * @param {string} rawText
  * @param {number} durationSec
  * @returns {Array<{ sec: number, retention: number }>}
@@ -21,58 +21,77 @@ const r2 = (x) => Number(x.toFixed(2));
 export function parseRetentionCurve(rawText, durationSec) {
   const text = String(rawText ?? '').replace(/^\uFEFF/, '').trim();
   if (!text) throw new Error('Retention file is empty');
-  const secCount = Math.max(2, Math.floor(durationSec));
-  /** @type {Array<{ t: number, r: number }>} */
+  if (!Number.isFinite(durationSec) || durationSec <= 0) throw new Error('Invalid duration for retention curve');
+  const secCount = Math.ceil(durationSec);
+  /** @type {Array<{ t: number, r: number, marked: boolean }>} */
   const raw = [];
-  let isPercentAxis = false;
+  let isPercentAxis;
+  let explicitRetentionPercent = false;
+  function addPoint(time, retention, percentAxis = undefined) {
+    if (!['number', 'string'].includes(typeof time) || !['number', 'string'].includes(typeof retention)) {
+      throw new Error('Expected valid retention points with a time and a value');
+    }
+    const x = String(time).trim();
+    const y = String(retention).trim();
+    const t = x.replace(/%$/, '').trim();
+    const r = y.replace(/%$/, '').trim();
+    if (!t || !r || !Number.isFinite(Number(t)) || !Number.isFinite(Number(r)) || Number(t) < 0 || Number(r) < 0) {
+      throw new Error('Expected valid retention points with non-negative time and retention');
+    }
+    // An unlabelled zero is the same origin on either axis.
+    const percent = x.endsWith('%') ? true : percentAxis ?? (Number(t) === 0 ? undefined : false);
+    if (isPercentAxis !== undefined && percent !== undefined && percent !== isPercentAxis) {
+      throw new Error('Mixed seconds and percentages in retention timestamps');
+    }
+    isPercentAxis ??= percent;
+    raw.push({ t: Number(t), r: Number(r), marked: y.endsWith('%') });
+  }
 
   if (text.startsWith('{') || text.startsWith('[')) {
     const doc = JSON.parse(text);
     const list = Array.isArray(doc) ? doc : (doc.curve ?? doc.points ?? doc.data ?? []);
     if (!Array.isArray(list) || !list.length) throw new Error('Retention JSON has no points array');
     for (const item of list) {
-      if (item && typeof item === 'object') {
-        if ('percent' in item && !('sec' in item) && !('second' in item) && !('time' in item)) isPercentAxis = true;
-        const tVal = Number(item.sec ?? item.second ?? item.time ?? item.t ?? item.percent);
-        const rStr = String(item.retention ?? item.value ?? item.rate ?? item.r ?? '').replace('%', '');
-        const rVal = Number(rStr);
-        if (Number.isFinite(tVal) && Number.isFinite(rVal)) raw.push({ t: tVal, r: rVal });
-      }
+      const seconds = item?.sec ?? item?.second ?? item?.time ?? item?.t;
+      addPoint(seconds ?? item?.percent, item?.retention ?? item?.value ?? item?.rate ?? item?.r, seconds == null);
     }
   } else {
-    const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const lines = text.split(/\r\n?|\n/).map((l) => l.trim()).filter(Boolean);
     let startIdx = 0;
-    if (lines.length && /[a-zA-Z\u4e00-\u9fff]/.test(lines[0])) {
-      if (/percent|进度|%/i.test(lines[0].split(',')[0])) isPercentAxis = true;
+    let percentColumn;
+    const [axis, value] = lines[0].split(/[,\t;]/);
+    // A numeric first row may include an exponent or an invalid value such as NaN.
+    if (/^[a-zA-Z\u4e00-\u9fff]/.test(axis) && !/^(nan|infinity)\s*$/i.test(axis)) {
+      if (/percent|进度|%/i.test(axis)) percentColumn = true;
+      explicitRetentionPercent = /%/.test(value);
       startIdx = 1;
     }
     for (let i = startIdx; i < lines.length; i++) {
       const cols = lines[i].split(/[,\t;]/).map((s) => s.trim());
-      if (cols.length < 2) continue;
-      let tVal;
+      /** @type {string | number} */
+      let tVal = cols[0];
       if (/^\d+:\d{2}/.test(cols[0])) {
         const parts = cols[0].split(':').map(Number);
         tVal = parts.length === 3 ? parts[0] * 3600 + parts[1] * 60 + parts[2] : parts[0] * 60 + parts[1];
-      } else {
-        if (cols[0].endsWith('%')) isPercentAxis = true;
-        tVal = Number(cols[0].replace('%', ''));
       }
-      const rVal = Number(cols[1].replace('%', ''));
-      if (Number.isFinite(tVal) && Number.isFinite(rVal)) raw.push({ t: tVal, r: rVal });
+      addPoint(tVal, cols[1], percentColumn);
     }
   }
 
-  if (raw.length < 2) throw new Error(`Need >= 2 valid retention points (parsed ${raw.length})`);
+  const usable = raw.filter(p => p.t <= (isPercentAxis ? 100 : durationSec));
+  if (usable.length < 2) throw new Error(`Need >= 2 valid retention points within the video (parsed ${usable.length})`);
 
-  // Normalize retention scale: if max <= 1.5, treat as 0..1 fraction and scale to 0..100
-  const maxR = Math.max(...raw.map((p) => p.r));
-  const scaleR = maxR <= 1.5 ? 100 : 1;
-  const points = raw
+  // Infer a fractional scale only for unmarked values. A literal 1% is one percent.
+  const scaleR = !explicitRetentionPercent && usable.every(p => !p.marked && p.r <= 1.5) ? 100 : 1;
+  const points = usable
     .map((p) => ({
       t: isPercentAxis ? (p.t / 100) * durationSec : p.t,
       r: Math.max(0, Math.min(100, p.r * scaleR)),
     }))
     .sort((a, b) => a.t - b.t);
+  if (points.some((p, i) => i > 0 && p.t === points[i - 1].t)) {
+    throw new Error('Duplicate retention timestamps');
+  }
 
   // Linearly interpolate onto integer seconds 0..secCount-1
   /** @type {Array<{ sec: number, retention: number }>} */
@@ -92,6 +111,9 @@ export function parseRetentionCurve(rawText, durationSec) {
       perSec.push({ sec: s, retention: r2(p0.r + (p1.r - p0.r) * u) });
     }
   }
+  // A four-second clip has four attention intervals but can have five retention boundaries.
+  const last = points.at(-1);
+  if (last.t > secCount - 1) perSec.push({ sec: last.t, retention: r2(last.r) });
   return perSec;
 }
 
@@ -135,7 +157,8 @@ export function correlateRetentionWithAttention(retentionBySec, attentionCurve) 
   /** @type {number[]} */
   const drops = [];
   const aligned = [];
-  for (let s = 0; s < n - 1; s++) {
+  const intervals = Math.min(retentionBySec.length - 1, attentionCurve.length);
+  for (let s = 0; s < intervals; s++) {
     const dropPct = Math.max(0, retentionBySec[s].retention - retentionBySec[s + 1].retention);
     drops.push(dropPct);
     aligned.push({ sec: s, retention: retentionBySec[s].retention, dropPct: r2(dropPct), ...attentionCurve[s] });
@@ -193,17 +216,33 @@ export function correlateRetentionWithAttention(retentionBySec, attentionCurve) 
   };
 }
 
-/**
- * Safely load an existing .video-qa/calibration.json file.
- * @param {string} filePath
- */
-export function loadCalibration(filePath) {
-  if (!filePath || !existsSync(filePath)) return null;
+// Keep the same lower bounds as the corresponding hook and attention options.
+function validThresholds(values) {
+  const bounds = { maxPayoffSec: 0.1, maxValleySec: 0.5, maxDeadTailSec: 0.2, valleyAttentionThr: 0 };
+  const keys = Object.keys(bounds).filter(key => values?.[key] !== undefined);
+  return keys.length > 0 && keys.every(key => Number.isFinite(values[key]) && values[key] >= bounds[key]) &&
+    !(values.valleyAttentionThr > 100);
+}
+
+/** A missing automatic calibration is normal. An unreadable one must not be overwritten. */
+export function loadCalibration(filePath, required = false) {
+  let doc;
   try {
-    const doc = JSON.parse(readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
-    if (doc?.protocol === CALIBRATION_PROTOCOL && doc?.thresholds) return doc;
-  } catch { /* ignore invalid calibration file */ }
-  return null;
+    doc = JSON.parse(readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
+  } catch (err) {
+    if (!required && err.code === 'ENOENT') return null;
+    throw new Error(`Cannot read calibration file ${filePath}: ${err.message}`);
+  }
+  if (doc?.protocol !== CALIBRATION_PROTOCOL || !validThresholds(doc.thresholds)) {
+    throw new Error(`Invalid calibration protocol or thresholds: ${filePath}`);
+  }
+  if (doc.samples !== undefined && (!Array.isArray(doc.samples) || doc.samples.some(s => {
+    const video = s?.videoPath ?? s?.video;
+    return typeof video !== 'string' || !video.trim() || !validThresholds(s.recommendedThresholds);
+  }))) {
+    throw new Error(`Invalid calibration samples: ${filePath}`);
+  }
+  return doc;
 }
 
 /**
@@ -215,6 +254,10 @@ export function loadCalibration(filePath) {
  */
 export async function runCalibrationAsync(videoPath, retentionPath, opts = {}) {
   if (!existsSync(retentionPath)) throw new Error(`Retention file not found: ${retentionPath}`);
+  const outPath = opts.outputPath
+    ? path.resolve(opts.outputPath)
+    : path.join(path.dirname(videoPath), '.video-qa', 'calibration.json');
+  if (opts.save !== false) assertDistinctOutput(outPath, [videoPath, retentionPath]);
   const attn = /** @type {any} */ (await runAttentionProbeAsync(videoPath));
   if (attn.status !== 'OK' || !Array.isArray(attn.curve) || !attn.curve.length) {
     throw new Error(`Could not measure attention curve for ${videoPath}`);
@@ -223,21 +266,27 @@ export async function runCalibrationAsync(videoPath, retentionPath, opts = {}) {
   const retentionBySec = parseRetentionCurve(rawText, attn.duration);
   const analysis = correlateRetentionWithAttention(retentionBySec, attn.curve);
 
-  const outPath = opts.outputPath
-    ? path.resolve(opts.outputPath)
-    : path.join(path.dirname(videoPath), '.video-qa', 'calibration.json');
-
   const prev = loadCalibration(outPath);
   const prevSamples = Array.isArray(prev?.samples) ? prev.samples : [];
+  const calibrationDir = path.dirname(outPath);
+  const relativeVideo = path.relative(calibrationDir, videoPath).split(path.sep).join('/');
   const sampleEntry = {
     video: path.basename(videoPath),
+    videoPath: relativeVideo,
     recordedAt: new Date().toISOString(),
     opening3sDropPct: analysis.opening3sDropPct,
     retentionAt3s: analysis.retentionAt3s,
     retentionEnd: analysis.retentionEnd,
     recommendedThresholds: analysis.recommendedThresholds,
   };
-  const samples = [...prevSamples.filter((s) => s.video !== sampleEntry.video), sampleEntry];
+  // Legacy entries only stored basenames. Resolve them against the default
+  // project root so a same-named file in a different directory cannot evict one.
+  const legacyRoot = path.basename(calibrationDir) === '.video-qa' ? path.dirname(calibrationDir) : calibrationDir;
+  const samples = prevSamples.filter((s) => {
+    const previous = s.videoPath ? path.resolve(calibrationDir, s.videoPath) : path.resolve(legacyRoot, s.video);
+    return path.relative(previous, videoPath) !== '';
+  });
+  samples.push(sampleEntry);
 
   const avg = (key) => {
     const vals = samples.map((s) => Number(s.recommendedThresholds?.[key])).filter(Number.isFinite);

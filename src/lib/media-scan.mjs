@@ -1,7 +1,7 @@
 // @ts-check
 import { existsSync } from 'node:fs';
-import { ffmpegArgv, ffprobeArgv, runAsync, runSync, tryRun } from './proc.mjs';
-import { analyzeMotionBuffer, analyzeSafeZones, FRAME_H, FRAME_W, MOTION_FPS, resolveSafeZoneProfile } from './motion-probes.mjs';
+import { createFrameReader, ffmpegArgv, ffprobeArgv, runAsync, runSync, tryRun } from './proc.mjs';
+import { analyzeMotionBuffer, createMotionAnalyzer, createSafeZoneAnalyzer, FRAME_H, FRAME_W, MOTION_FPS, resolveSafeZoneProfile } from './motion-probes.mjs';
 
 export const LOUDNESS_TARGET = { i: -14, tp: -1.0, lra: 11 };
 export const MEDIA_SCAN_FILTER = 'blackdetect=d=0.25:pix_th=0.10,freezedetect=n=-50dB:d=1';
@@ -66,20 +66,24 @@ function parseProbePayload(file, r) {
 /**
  * Probe media streams and container metadata with ffprobe.
  * @param {string} file
+ * @param {{ timeoutMs?: number }} [opts]
  */
-export function probeMediaInfo(file) {
+export function probeMediaInfo(file, opts = {}) {
   if (!existsSync(file)) throw new Error(`File not found: ${file}`);
-  const r = runSync([...ffprobeArgv(), '-v', 'error', '-show_streams', '-show_format', '-of', 'json', file], { maxBuffer: 1 << 26 });
+  const r = runSync([...ffprobeArgv(), '-v', 'error', '-show_streams', '-show_format', '-of', 'json', file],
+    { maxBuffer: 1 << 26, timeout: opts.timeoutMs });
   return parseProbePayload(file, r);
 }
 
 /**
  * Asynchronously probe media streams and container metadata with ffprobe.
  * @param {string} file
+ * @param {{ timeoutMs?: number, signal?: AbortSignal }} [opts]
  */
-export async function probeMediaInfoAsync(file) {
+export async function probeMediaInfoAsync(file, opts = {}) {
   if (!existsSync(file)) throw new Error(`File not found: ${file}`);
-  const r = await runAsync([...ffprobeArgv(), '-v', 'error', '-show_streams', '-show_format', '-of', 'json', file], { maxBuffer: 1 << 26 });
+  const r = await runAsync([...ffprobeArgv(), '-v', 'error', '-show_streams', '-show_format', '-of', 'json', file],
+    { maxBuffer: 1 << 26, timeout: opts.timeoutMs, signal: opts.signal });
   return parseProbePayload(file, r);
 }
 
@@ -125,7 +129,7 @@ export function parseLoudnormJson(stderr) {
 /**
  * Measure EBU R128 loudness via loudnorm first pass (-t placed before -i on input side).
  * @param {string} file
- * @param {{ stderr?: string, target?: { i?: number, tp?: number, lra?: number }, seconds?: number }} [opts]
+ * @param {{ stderr?: string, target?: { i?: number, tp?: number, lra?: number }, seconds?: number, timeoutMs?: number }} [opts]
  */
 export function measureLoudness(file, opts = {}) {
   const target = { ...LOUDNESS_TARGET, ...(opts.target ?? {}) };
@@ -143,7 +147,7 @@ export function measureLoudness(file, opts = {}) {
     '-af', `loudnorm=I=${target.i}:TP=${target.tp}:LRA=${target.lra}:print_format=json`,
     '-f', 'null', '-',
   ];
-  const r = tryRun(argv);
+  const r = tryRun(argv, { timeout: opts.timeoutMs });
   if (r.spawnError || r.status !== 0) {
     throw new Error(`ffmpeg loudnorm failed: ${r.spawnError || (r.stderr || '').trim().split(/\r?\n/).slice(-4).join(' ')}`);
   }
@@ -237,8 +241,8 @@ export function assessExpectations(scan, expects = {}) {
  * @param {{ decode?: boolean, loudness?: boolean, timeoutMs?: number }} [opts]
  */
 export function scanMediaFile(file, opts = {}) {
-  const info = probeMediaInfo(file);
   const timeout = opts.timeoutMs ?? 15 * 60 * 1000;
+  const info = probeMediaInfo(file, { timeoutMs: timeout });
   const base = [...ffmpegArgv(), '-hide_banner', '-nostats', '-v', 'error', '-i', file];
 
   let decode = { ok: true, error: null };
@@ -283,7 +287,7 @@ export function scanMediaFile(file, opts = {}) {
     }
     if (opts.loudness !== false) {
       try {
-        loudness = measureLoudness(file);
+        loudness = measureLoudness(file, { timeoutMs: timeout });
       } catch {
         loudness = null;
       }
@@ -321,11 +325,11 @@ function parseVolumedetect(stderr) {
  * Single-pass async FFmpeg decode for qa_video: decode integrity, black/freeze,
  * 8fps 480x270 motion/density buffer, optional safe-zone check, volumedetect, and EBU R128 loudnorm.
  * @param {string} file
- * @param {{ decode?: boolean, loudness?: boolean, timeoutMs?: number, safeZone?: 'none'|'auto'|'portrait'|'landscape'|string, platform?: string, motionOpts?: Parameters<typeof analyzeMotionBuffer>[1] }} [opts]
+ * @param {{ decode?: boolean, loudness?: boolean, timeoutMs?: number, signal?: AbortSignal, safeZone?: 'none'|'auto'|'portrait'|'landscape'|string, platform?: string, motionOpts?: Parameters<typeof analyzeMotionBuffer>[1] }} [opts]
  */
 export async function scanVideoFullAsync(file, opts = {}) {
-  const info = await probeMediaInfoAsync(file);
   const timeout = opts.timeoutMs ?? 15 * 60 * 1000;
+  const info = await probeMediaInfoAsync(file, { timeoutMs: timeout, signal: opts.signal });
   const boundaryDur = info.videoDuration || info.duration;
 
   let decode = { ok: true, error: null };
@@ -359,10 +363,19 @@ export async function scanVideoFullAsync(file, opts = {}) {
       ...mapArgs,
     ];
 
-    const r = await runAsync(argv, { timeout, maxBuffer: 1 << 30 });
+    const profile = resolveSafeZoneProfile(opts.safeZone, info.width, info.height, opts.platform);
+    const movement = createMotionAnalyzer(opts.motionOpts);
+    const zones = profile ? createSafeZoneAnalyzer({ profile }) : null;
+    const read = createFrameReader(FRAME_W * FRAME_H, frame => {
+      movement.push(frame);
+      zones?.push(frame);
+    });
+    const r = await runAsync(argv, { timeout, signal: opts.signal, onStdout: read });
     if (r.status !== 0) {
       const tail = (r.stderr || '').trim().split(/\r?\n/).filter(Boolean).slice(-3).join('; ');
       decode = { ok: false, error: tail || `ffmpeg exit ${r.status}` };
+    } else if (info.hasVideo && read.pendingBytes()) {
+      decode = { ok: false, error: `Incomplete raw video frame at EOF (${read.pendingBytes()}/${FRAME_W * FRAME_H} bytes)` };
     }
 
     if (info.hasVideo) {
@@ -371,12 +384,9 @@ export async function scanVideoFullAsync(file, opts = {}) {
         : x));
       black = close(parseDetectIntervals(r.stderr, 'black'));
       freeze = close(parseDetectIntervals(r.stderr, 'freeze'));
-      if (r.status === 0 && r.stdoutBuf.length > 0) {
-        motion = analyzeMotionBuffer(r.stdoutBuf, opts.motionOpts);
-        const profile = resolveSafeZoneProfile(opts.safeZone, info.width, info.height, opts.platform);
-        if (profile) {
-          safeZone = analyzeSafeZones(r.stdoutBuf, { profile });
-        }
+      if (decode.ok) {
+        motion = movement.finish();
+        safeZone = zones?.finish() ?? null;
       }
     }
 
@@ -417,6 +427,13 @@ export async function scanVideoFullAsync(file, opts = {}) {
     motion,
     safeZone,
   };
+}
+
+/** Report missing measurements separately from findings and inapplicable checks. */
+export function incompleteVideoProbes(motion, safeZone, reframe = null) {
+  return Object.entries({ motion, safeZone, reframe })
+    .filter(([, probe]) => probe?.reason === 'INSUFFICIENT_FRAMES')
+    .map(([name]) => name);
 }
 
 function closeIntervals(list, duration) {
@@ -555,6 +572,11 @@ export function classifyMediaFindings(scan, opts = {}) {
   return findings;
 }
 
+function loopFrame({ status, stdoutBuf }, size, last = false) {
+  if (status !== 0 || !stdoutBuf.length || stdoutBuf.length % size) return null;
+  return last ? stdoutBuf.subarray(-size) : stdoutBuf.subarray(0, size);
+}
+
 function computeLoopMad(first, last, maxMad, size) {
   let sum = 0;
   for (let i = 0; i < size; i++) sum += Math.abs(first[i] - last[i]);
@@ -589,28 +611,20 @@ export function checkLoopSeam(file, maxMad = 2.0) {
     ...ffmpegArgv(), '-v', 'error', '-i', file,
     '-vframes', '1', '-vf', `scale=${W}:${H}`, '-f', 'rawvideo', '-pix_fmt', 'gray', '-',
   ]);
-  const first = firstRun.status === 0 && firstRun.stdoutBuf.length >= frameSize
-    ? firstRun.stdoutBuf.subarray(0, frameSize)
-    : null;
+  const first = loopFrame(firstRun, frameSize);
 
-  let last = null;
-  let lastRun = runSync([
+  const lastRun = runSync([
     ...ffmpegArgv(), '-v', 'error', '-sseof', '-0.15', '-i', file,
     '-vf', `scale=${W}:${H}`, '-f', 'rawvideo', '-pix_fmt', 'gray', '-',
   ]);
-  if (lastRun.status === 0 && lastRun.stdoutBuf.length >= frameSize) {
-    const completeFrames = Math.floor(lastRun.stdoutBuf.length / frameSize);
-    const offset = (completeFrames - 1) * frameSize;
-    last = lastRun.stdoutBuf.subarray(offset, offset + frameSize);
-  } else {
+  let last = loopFrame(lastRun, frameSize, true);
+  if (lastRun.status !== 0 || !lastRun.stdoutBuf.length) {
     const seekSec = Math.max(0, vidDur - Math.max(2 / (info.fps || 30), 0.1));
-    lastRun = runSync([
+    const fbRun = runSync([
       ...ffmpegArgv(), '-v', 'error', ...(seekSec > 0 ? ['-ss', seekSec.toFixed(3)] : []),
       '-i', file, '-vframes', '1', '-vf', `scale=${W}:${H}`, '-f', 'rawvideo', '-pix_fmt', 'gray', '-',
     ]);
-    if (lastRun.status === 0 && lastRun.stdoutBuf.length >= frameSize) {
-      last = lastRun.stdoutBuf.subarray(0, frameSize);
-    }
+    last = loopFrame(fbRun, frameSize);
   }
 
   if (!first || !last) {
@@ -646,24 +660,15 @@ export async function checkLoopSeamAsync(file, maxMad = 2.0, infoOverride) {
     ]),
   ]);
 
-  const first = firstRun.status === 0 && firstRun.stdoutBuf.length >= frameSize
-    ? firstRun.stdoutBuf.subarray(0, frameSize)
-    : null;
-
-  let last = null;
-  if (sseofRun.status === 0 && sseofRun.stdoutBuf.length >= frameSize) {
-    const completeFrames = Math.floor(sseofRun.stdoutBuf.length / frameSize);
-    const offset = (completeFrames - 1) * frameSize;
-    last = sseofRun.stdoutBuf.subarray(offset, offset + frameSize);
-  } else {
+  const first = loopFrame(firstRun, frameSize);
+  let last = loopFrame(sseofRun, frameSize, true);
+  if (sseofRun.status !== 0 || !sseofRun.stdoutBuf.length) {
     const seekSec = Math.max(0, vidDur - Math.max(2 / (info.fps || 30), 0.1));
     const fbRun = await runAsync([
       ...ffmpegArgv(), '-v', 'error', ...(seekSec > 0 ? ['-ss', seekSec.toFixed(3)] : []),
       '-i', file, '-vframes', '1', '-vf', `scale=${W}:${H}`, '-f', 'rawvideo', '-pix_fmt', 'gray', '-',
     ]);
-    if (fbRun.status === 0 && fbRun.stdoutBuf.length >= frameSize) {
-      last = fbRun.stdoutBuf.subarray(0, frameSize);
-    }
+    last = loopFrame(fbRun, frameSize);
   }
 
   if (!first || !last) {

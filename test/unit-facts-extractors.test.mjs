@@ -97,6 +97,91 @@ class Demo(Scene):
   const splitLines = extractStructuredJsonLines(splitWords);
   assert.equal(splitLines[0].text, 'Achieved 98%');
 
+  for (const extra of [
+    { fps: 30, frames: [] }, { fps: 30, frames: [0, 1, 2] }, { lines: [{ start: 0, end: 1 }] },
+    { words: ['ignored'] }, { segments: [] },
+  ]) {
+    const config = { ...extra, title: 'Keep 67%' };
+    assert.ok(extractStructuredJsonLines('\uFEFF' + JSON.stringify(config)).some(l => l.text === config.title));
+  }
+  const instances = extractRaeaRenderText({ fps: 30, frames: [
+    { frame: 0, text: [{ text: '100%' }, { text: '20%' }, { text: 'Hi' }] },
+    { frame: 1, text: [{ text: '20%' }, { text: '5%' }, { text: 'Hi 6x' }] },
+    { frame: 2, text: [{ text: '5%' }, { text: '10%', opacity: 0.05 }] },
+    { frame: 4, text: [{ text: '30%', box: [10, 10, 20, 20] }] },
+    { frame: 5, text: [{ text: '40%', box: [700, 10, 20, 20] }] },
+    { frame: 6, text: [{ text: '50%', opacity: 0 }] },
+    { frame: 7, text: [{ text: '60%' }] },
+  ] });
+  assert.deepEqual(instances.map(l => l.text + '@' + l.location).sort(), [
+    '20%@frame 0-1', '5%@frame 0-2', 'Hi 6x@frame 0-1', '30%@frame 4-4', '40%@frame 5-5', '60%@frame 7-7',
+  ].sort());
+  assert.deepEqual(extractRaeaRenderText({ fps: 30, frames: [
+    { frame: '46', text: [{ text: '97%' }] },
+    { frame: '70', text: [{ text: '94%', key: '', box: [10, 10, 20, 20] }] },
+    { frame: '71', text: [{ text: '93%', key: '', box: [700, 10, 20, 20] }] },
+    { frame: '72', text: [{ text: '92%', key: '', box: [700, 10, 20, 20] }] },
+  ] }), [
+    { lineNo: 46, location: 'frame 46-46', text: '97%' },
+    { lineNo: 70, location: 'frame 70-70', text: '94%' },
+    { lineNo: 71, location: 'frame 71-72', text: '92%' },
+  ]);
+  const timeline = extractRaeaRenderText({ fps: 30, frames: [
+    { frame: ' 010 ', text: [{ text: '−2％', key: 0, box: [10, 10] }] },
+    { frame: 11, text: [{ text: '0%', key: 0, box: [100, 10] }] },
+    { frame: '11', text: [{ text: '12%' }] },
+    { frame: '9', text: [{ text: '15%' }] },
+    { frame: '10', text: [{ text: '16%', id: ' ', box: [10, 10] }] },
+    { frame: '11', text: [{ text: '17%', id: ' ', box: [100, 10] }] },
+  ] });
+  assert.deepEqual(timeline.map(l => l.text + '@' + l.location), [
+    '15%@frame 9-9', '0%@frame 10-11', '16%@frame 10-10', '12%@frame 11-11', '17%@frame 11-11',
+  ]);
+  assert.deepEqual(extractRaeaRenderText({ fps: 30, frames: [
+    { text: [{ text: '0%' }] }, { text: [{ text: '98%' }] },
+    { frame: '2junk', text: [{ text: '99%' }] }, { frame: 3, text: [{ text: '96%' }] },
+  ] }).map(l => l.text), ['98%', '99%', '96%']);
+  assert.deepEqual(extractHtmlVisibleLines('<scripture>\n3.2&#x78; &amp; 97&#37;</scripture>\r<div>98&percnt;</div>'),
+    [{ lineNo: 2, text: '3.2x & 97%' }, { lineNo: 3, text: '98%' }]);
+  const vars = (value) => `data-composition-variables='[{"type":"string","default":"${value}%"}]'`;
+  assert.deepEqual(extractHtmlVisibleLines([
+    `<!-- <html ${vars(999)}> -->`,
+    `<html data-example="${vars(888).replaceAll('"', '&quot;')}"`,
+    `  ${vars(91)}>`,
+    `<script>const template = \`<html ${vars(777)}>\`;</SCRIPT >`,
+    '<style>.x { width: 555px }</style',
+    '><p>Visible 90%</p>',
+  ].join('\n')), [{ lineNo: 3, text: '91%' }, { lineNo: 6, text: 'Visible 90%' }]);
+  assert.deepEqual(extractHtmlVisibleLines('<b>3</b>.2<span>x</span> across <strong>10</strong>,000 trials'),
+    [{ lineNo: 1, text: '3.2x across 10,000 trials' }]);
+  assert.deepEqual(extractHtmlVisibleLines([
+    '<p>Rate<b>99%</b></p><span>Count</span><strong>10</strong>,000 trials',
+    '<span>Gain</span><b>&minus;</b><i>0</i>.<span>6</span>％',
+    '<span>30</span><span>60</span><br>5',
+    '9<!-- 999% -->8.5% across 1<b>0</b>,000 trials',
+  ].join('\n')), [
+    { lineNo: 1, text: 'Rate 99% Count 10,000 trials' },
+    { lineNo: 2, text: 'Gain −0.6％' },
+    { lineNo: 3, text: '30 60 5' },
+    { lineNo: 4, text: '98.5% across 10,000 trials' },
+  ]);
+  assert.deepEqual(extractHtmlVisibleLines([
+    '<p>9<!-- hidden',
+    '999% -->8.5%</p>',
+    '<p>&minus;<!-- hidden',
+    '999% -->0.6％</p><p>45%</p>',
+    '<p>20%<!-- hidden',
+    '999% --> 46%</p>',
+  ].join('\n')), [
+    { lineNo: 1, text: '98.5%' },
+    { lineNo: 3, text: '−0.6％' },
+    { lineNo: 4, text: '45%' },
+    { lineNo: 5, text: '20%' },
+    { lineNo: 6, text: '46%' },
+  ]);
+  assert.deepEqual(extractPythonManimLines('Text(\n  "97%",\n  color="#123456"\n)\nText("99%", color="#abcdef42")'),
+    [{ lineNo: 2, text: '97%' }, { lineNo: 5, text: '99%' }]);
+
   // 5. End-to-end verifyFactsAgainstFiles with HTML + PY + render.json
   const tmp = mkdtempSync(path.join(tmpdir(), 'vqa-extractors-'));
   try {

@@ -352,7 +352,7 @@ export async function runCoverProbeAsync(coverPath, opts = {}) {
   const openPromise = opts.videoPath
     ? runAsync([
         ...ffmpegArgv(), '-v', 'error', '-t', '3.0', '-i', opts.videoPath,
-        '-map', '0:v:0', '-vf', `fps=2,scale=${openW}:${openH},format=rgb24`,
+        '-map', '0:v:0', '-vf', `fps=2:eof_action=pass,scale=${openW}:${openH},format=rgb24`,
         '-f', 'rawvideo', 'pipe:1',
       ], { maxBuffer: 1 << 25 })
     : Promise.resolve(null);
@@ -368,8 +368,14 @@ export async function runCoverProbeAsync(coverPath, opts = {}) {
   }
 
   let openingFrames = null;
-  if (oRes && oRes.status === 0 && oRes.stdoutBuf.length >= openW * openH * 3) {
+  if (oRes) {
     const fBytes = openW * openH * 3;
+    if (oRes.status !== 0 || oRes.stdoutBuf.length < fBytes || oRes.stdoutBuf.length % fBytes !== 0) {
+      return {
+        status: 'ERROR', file: coverPath, metrics: null,
+        findings: [{ code: 'decode.corrupt', at: null, message: `Failed to decode video opening for cover match: ${opts.videoPath}` }],
+      };
+    }
     const count = Math.floor(oRes.stdoutBuf.length / fBytes);
     openingFrames = [];
     for (let i = 0; i < count; i++) {

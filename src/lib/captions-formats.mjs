@@ -1,6 +1,6 @@
 // @ts-check
+import { decodeEntities } from './text-entities.mjs';
 
-const TIME_RANGE_RE = /^\s*((?:\d{2}:)?\d{2}:\d{2}[,.]\d{3})\s*-->\s*((?:\d{2}:)?\d{2}:\d{2}[,.]\d{3})/;
 const NO_LEADING_SPACE_RE = /^[,.;:!?%)\]}，。！？；：、）】》」』]/;
 const CJK_CHAR_RE = /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/;
 const SENTENCE_END_RE = /[.!?。！？]$/;
@@ -8,20 +8,14 @@ const SENTENCE_END_RE = /[.!?。！？]$/;
 /**
  * Parse SRT or VTT timestamp string to seconds.
  * @param {string} ts
+ * @param {boolean} isVtt
  * @returns {number}
  */
-function parseTimestampSec(ts) {
-  const clean = String(ts).trim().replace(',', '.');
-  const parts = clean.split(':');
-  if (parts.length === 2) {
-    const [m, s] = parts.map(Number);
-    return Number.isFinite(m) && Number.isFinite(s) ? m * 60 + s : NaN;
-  }
-  if (parts.length === 3) {
-    const [h, m, s] = parts.map(Number);
-    return Number.isFinite(h) && Number.isFinite(m) && Number.isFinite(s) ? h * 3600 + m * 60 + s : NaN;
-  }
-  return NaN;
+function parseTimestampSec(ts, isVtt) {
+  const m = ts.match(isVtt
+    ? /^(?:(\d{2,}):)?([0-5]\d):([0-5]\d)\.(\d{3})$/
+    : /^(\d{2,}):([0-5]\d):([0-5]\d)[,.](\d{3})$/);
+  return m ? Number(m[1] ?? 0) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(m[4]) / 1000 : NaN;
 }
 
 /**
@@ -30,7 +24,7 @@ function parseTimestampSec(ts) {
  * @returns {number}
  */
 function parseAssTimestampSec(ts) {
-  const m = String(ts).trim().match(/^(\d+):(\d{2}):(\d{2})(?:\.(\d{1,3}))?$/);
+  const m = String(ts).trim().match(/^(\d+):([0-5]\d):([0-5]\d)(?:\.(\d{1,3}))?$/);
   if (!m) return NaN;
   const h = Number(m[1]);
   const min = Number(m[2]);
@@ -41,60 +35,53 @@ function parseAssTimestampSec(ts) {
 }
 
 /**
- * Parse `.srt` or `.vtt` subtitle cues preserving 1-based line numbers.
+ * Read SRT/VTT cue blocks once for both the timing and fact checks.
  * @param {string} text
- * @param {string} [ext]
- * @returns {Array<{ index: number, start: number, end: number, text: string, lineNo: number }>}
+ * @param {string} ext
  */
-export function parseSrtOrVttCues(text, ext = '.srt') {
-  const lines = String(text ?? '').split(/\r?\n/);
+function readSubtitleBlocks(text, ext) {
+  const lines = String(text ?? '').split(/\r\n?|\n/);
   const isVtt = ext.toLowerCase() === '.vtt';
-  /** @type {Array<{ index: number, start: number, end: number, text: string, lineNo: number }>} */
-  const cues = [];
+  const blocks = [];
 
-  let i = 0;
-  while (i < lines.length) {
-    const trimmed = lines[i].trim();
-    if (!trimmed) { i++; continue; }
-    if (isVtt && (trimmed === 'WEBVTT' || trimmed.startsWith('NOTE') || trimmed.startsWith('STYLE'))) {
-      i++;
-      while (i < lines.length && lines[i].trim() !== '') i++;
-      continue;
+  for (let i = 0; i < lines.length;) {
+    const first = lines[i].trim();
+    if (!first) { i++; continue; }
+    const blockStart = i++;
+    while (i < lines.length && lines[i].trim()) i++;
+    // A timing line after a block keyword makes that keyword the cue ID.
+    // Keep malformed timestamps too, so alignment can report the source line.
+    const followsWithTiming = blockStart + 1 < i && lines[blockStart + 1].includes('-->');
+    if (isVtt && blockStart === 0 && /^WEBVTT(?:[ \t]|$)/.test(first)) continue;
+    if (isVtt && !followsWithTiming && (/^NOTE(?:[ \t]|$)/.test(first) || first === 'STYLE' || first === 'REGION')) continue;
+
+    const hasId = !first.includes('-->') && (followsWithTiming || !isVtt && /^\d+$/.test(first));
+    const timingIdx = blockStart + Number(hasId);
+    const timing = timingIdx < i ? lines[timingIdx].trim() : '';
+    const pieces = timing.split('-->');
+    const start = pieces.length === 2 ? parseTimestampSec(pieces[0].trim(), isVtt) : NaN;
+    const endToken = pieces[1]?.trim().split(/\s+/, 1)[0] ?? '';
+    const end = pieces.length === 2 ? parseTimestampSec(endToken, isVtt) : NaN;
+    const body = [];
+    for (let j = timingIdx + Number(pieces.length >= 2); j < i; j++) {
+      const cleaned = lines[j].replace(/<[^>]+>/g, '').replace(/\{\\[^}]+\}/g, '').replace(/\s+/g, ' ').trim();
+      if (cleaned) body.push({ lineNo: j + 1, text: decodeEntities(cleaned) });
     }
-
-    let match = trimmed.match(TIME_RANGE_RE);
-    let timeLineIdx = i;
-    if (!match && i + 1 < lines.length && TIME_RANGE_RE.test(lines[i + 1])) {
-      match = lines[i + 1].trim().match(TIME_RANGE_RE);
-      timeLineIdx = i + 1;
-    }
-
-    if (!match) {
-      i++;
-      continue;
-    }
-
-    const start = parseTimestampSec(match[1]);
-    const end = parseTimestampSec(match[2]);
-    const textParts = [];
-    let j = timeLineIdx + 1;
-    while (j < lines.length && lines[j].trim() !== '') {
-      const cleaned = lines[j].trim().replace(/<[^>]+>/g, '').replace(/\{\\[^}]+\}/g, '').replace(/\s+/g, ' ').trim();
-      if (cleaned) textParts.push(cleaned);
-      j++;
-    }
-
-    cues.push({
-      index: cues.length + 1,
-      start,
-      end,
-      text: textParts.join(' '),
-      lineNo: timeLineIdx + 1,
-    });
-    i = j + 1;
+    blocks.push({ start, end, lineNo: Math.min(timingIdx + 1, i), body });
   }
+  return blocks;
+}
 
-  return cues;
+/** @param {string} text @param {string} [ext] */
+export function parseSrtOrVttCues(text, ext = '.srt') {
+  return readSubtitleBlocks(text, ext).map(({ body, ...timing }, idx) => ({
+    ...timing, index: idx + 1, text: body.map((line) => line.text).join(' '),
+  }));
+}
+
+/** @param {string} text @param {string} ext */
+export function extractSubtitleTextLines(text, ext) {
+  return readSubtitleBlocks(text, ext).flatMap((block) => block.body);
 }
 
 /**
@@ -103,7 +90,7 @@ export function parseSrtOrVttCues(text, ext = '.srt') {
  * @returns {Array<{ index: number, start: number, end: number, text: string, lineNo: number }>}
  */
 export function parseAssCues(text) {
-  const lines = String(text ?? '').split(/\r?\n/);
+  const lines = String(text ?? '').split(/\r\n?|\n/);
   /** @type {Array<{ index: number, start: number, end: number, text: string, lineNo: number }>} */
   const cues = [];
   let inEvents = false;
@@ -128,8 +115,6 @@ export function parseAssCues(text) {
     const textColIdx = formatCols.findIndex((c) => c.toLowerCase() === 'text');
     const startColIdx = formatCols.findIndex((c) => c.toLowerCase() === 'start');
     const endColIdx = formatCols.findIndex((c) => c.toLowerCase() === 'end');
-    if (textColIdx < 0 || startColIdx < 0 || endColIdx < 0) continue;
-
     const parts = [];
     let rest = payload;
     for (let c = 0; c < formatCols.length - 1; c++) {
@@ -140,8 +125,10 @@ export function parseAssCues(text) {
     }
     parts.push(rest.trim());
 
-    const start = parseAssTimestampSec(parts[startColIdx] ?? '');
-    const end = parseAssTimestampSec(parts[endColIdx] ?? '');
+    const validColumns = startColIdx >= 0 && endColIdx >= 0 && textColIdx === formatCols.length - 1 &&
+      parts.length === formatCols.length && new Set(formatCols.map((c) => c.toLowerCase())).size === formatCols.length;
+    const start = validColumns ? parseAssTimestampSec(parts[startColIdx]) : NaN;
+    const end = validColumns ? parseAssTimestampSec(parts[endColIdx]) : NaN;
     const rawDialogue = parts[textColIdx] ?? '';
     const cleaned = rawDialogue
       .replace(/\{[^}]*\}/g, '')
@@ -292,6 +279,12 @@ export function groupWordCues(words, opts = {}) {
   return groups;
 }
 
+/** Preserve malformed items so the raw timing check can report their original indices. */
+function timeNumber(value) {
+  if (typeof value === 'number') return value;
+  return typeof value === 'string' && value.trim() ? Number(value) : NaN;
+}
+
 /**
  * Parse JSON caption/word formats into canonical cue items.
  * @param {string} rawText
@@ -300,142 +293,76 @@ export function groupWordCues(words, opts = {}) {
 function parseJsonCaptions(rawText, opts = {}) {
   let parsed;
   try {
-    parsed = JSON.parse(rawText);
+    parsed = JSON.parse(rawText.replace(/^\uFEFF/, ''));
   } catch (err) {
     throw new Error(`Invalid captions JSON: ${err.message}`);
   }
-  const fps = Number(opts.fps) > 0 ? Number(opts.fps) : 30;
 
+  let format;
+  let items;
+  let rawGranularity = 'word';
+  let startKey = 'start';
+  let endKey = 'end';
+  let units = 1;
+  let inferEnd = false;
   if (Array.isArray(parsed)) {
-    if (parsed.length === 0) {
-      return { format: 'json-empty', rawGranularity: 'cue', rawItems: [] };
+    items = parsed;
+    if (!items.length) return { format: 'json-empty', rawGranularity: 'cue', rawItems: [] };
+    const first = items.find(row => row && typeof row === 'object' &&
+      ('startMs' in row || 'from' in row || 'start' in row));
+    if (first && 'startMs' in first) {
+      format = 'remotion-captions-json';
+      startKey = 'startMs';
+      endKey = 'endMs';
+      units = 1000;
+    } else if (first && 'from' in first && 'text' in first) {
+      format = 'raea-words-frames';
+      startKey = 'from';
+      endKey = 'to';
+      units = opts.fps ?? 30;
+      if (!Number.isFinite(units) || units <= 0) throw new Error('Caption fps must be positive');
+      inferEnd = true;
+    } else if (first && 'start' in first && ('text' in first || 'word' in first)) {
+      const isHyperFrames = 'id' in first && 'text' in first && 'end' in first;
+      format = isHyperFrames ? 'hyperframes-words-json' : 'raea-words-sec';
+      inferEnd = !isHyperFrames;
+    } else {
+      throw new Error('Unrecognized captions JSON array schema');
     }
-    const first = parsed[0];
-    if (first && typeof first === 'object' && 'startMs' in first && 'endMs' in first) {
-      const rawItems = parsed.map((item, idx) => ({
-        index: idx + 1,
-        start: Number(item.startMs) / 1000,
-        end: Number(item.endMs) / 1000,
-        text: String(item.text ?? '').trim(),
-        lineNo: idx + 1,
-        pageBreakAfter: Boolean(item.pageBreakAfter),
-      }));
-      return { format: 'remotion-captions-json', rawGranularity: 'word', rawItems };
-    }
-    if (first && typeof first === 'object' && 'from' in first && 'text' in first) {
-      const rawItems = parsed.map((item, idx) => {
-        const start = Number(item.from) / fps;
-        let end;
-        if (item.to !== undefined && item.to !== null) {
-          end = Number(item.to) / fps;
-        } else {
-          const next = parsed[idx + 1];
-          end = next && Number.isFinite(Number(next.from)) ? Math.max(start + 0.05, Number(next.from) / fps) : start + 0.25;
-        }
-        return {
-          index: idx + 1,
-          start,
-          end,
-          text: String(item.text ?? '').trim(),
-          lineNo: idx + 1,
-        };
-      });
-      return { format: 'raea-words-frames', rawGranularity: 'word', rawItems };
-    }
-    if (first && typeof first === 'object' && 'id' in first && 'start' in first && 'end' in first && 'text' in first) {
-      const rawItems = parsed.map((item, idx) => ({
-        index: idx + 1,
-        start: Number(item.start),
-        end: Number(item.end),
-        text: String(item.text ?? '').trim(),
-        lineNo: idx + 1,
-      }));
-      return { format: 'hyperframes-words-json', rawGranularity: 'word', rawItems };
-    }
-    if (first && typeof first === 'object' && 'start' in first && ('text' in first || 'word' in first)) {
-      const rawItems = parsed.map((item, idx) => {
-        const start = Number(item.start);
-        let end;
-        if (item.end !== undefined && item.end !== null) {
-          end = Number(item.end);
-        } else {
-          const next = parsed[idx + 1];
-          end = next && Number.isFinite(Number(next.start)) ? Math.max(start + 0.05, Number(next.start)) : start + 0.25;
-        }
-        return {
-          index: idx + 1,
-          start,
-          end,
-          text: String(item.text ?? item.word ?? '').trim(),
-          lineNo: idx + 1,
-        };
-      });
-      return { format: 'raea-words-sec', rawGranularity: 'word', rawItems };
-    }
-    throw new Error('Unrecognized captions JSON array schema');
+  } else {
+    const channels = parsed?.results?.channels;
+    const formats = [
+      { rows: parsed?.lines, name: 'ai-anim-narration-json', mode: 'cue' },
+      { rows: channels?.[0]?.alternatives?.[0]?.words, name: 'deepgram-json', mode: 'word' },
+      { rows: parsed?.segments, name: 'whisper-segments-json', mode: 'cue' },
+      { rows: parsed?.words, name: 'whisper-words-json', mode: 'word' },
+    ].filter(f => Array.isArray(f.rows));
+    const selected = formats.find(f => f.rows.length) ?? formats[0];
+    if (!selected) throw new Error('Unrecognized captions JSON schema');
+    items = selected.rows;
+    format = selected.name;
+    rawGranularity = selected.mode;
+    inferEnd = format === 'whisper-words-json';
   }
 
-  if (parsed && typeof parsed === 'object') {
-    if (Array.isArray(parsed.lines)) {
-      const rawItems = parsed.lines.map((item, idx) => {
-        const start = Number(item.start);
-        const end = item.end !== undefined && item.end !== null
-          ? Number(item.end)
-          : (item.dur !== undefined ? start + Number(item.dur) : NaN);
-        return {
-          index: idx + 1,
-          start,
-          end,
-          text: String(item.text ?? '').trim(),
-          lineNo: idx + 1,
-        };
-      });
-      return { format: 'ai-anim-narration-json', rawGranularity: 'cue', rawItems };
+  const rawItems = items.map((item, idx) => {
+    const start = timeNumber(item?.[startKey]) / units;
+    let end = timeNumber(item?.[endKey]) / units;
+    if (item?.[endKey] === undefined) {
+      if (format === 'ai-anim-narration-json') end = start + timeNumber(item?.dur);
+      else if (inferEnd) {
+        const next = timeNumber(items[idx + 1]?.[startKey]) / units;
+        end = Number.isFinite(next) ? Math.max(start + 0.05, next) : start + 0.25;
+      }
     }
-
-    const dgWords = parsed?.results?.channels?.[0]?.alternatives?.[0]?.words;
-    if (Array.isArray(dgWords)) {
-      const rawItems = dgWords.map((item, idx) => ({
-        index: idx + 1,
-        start: Number(item.start),
-        end: Number(item.end),
-        text: String(item.punctuated_word ?? item.word ?? '').trim(),
-        lineNo: idx + 1,
-      }));
-      return { format: 'deepgram-json', rawGranularity: 'word', rawItems };
-    }
-
-    if (Array.isArray(parsed.segments)) {
-      const rawItems = parsed.segments.map((item, idx) => ({
-        index: idx + 1,
-        start: Number(item.start),
-        end: Number(item.end),
-        text: String(item.text ?? '').trim(),
-        lineNo: idx + 1,
-      }));
-      return { format: 'whisper-segments-json', rawGranularity: 'cue', rawItems };
-    }
-
-    if (Array.isArray(parsed.words)) {
-      const rawItems = parsed.words.map((item, idx) => {
-        const start = Number(item.start);
-        const next = parsed.words[idx + 1];
-        const end = item.end !== undefined && item.end !== null
-          ? Number(item.end)
-          : (next && Number.isFinite(Number(next.start)) ? Math.max(start + 0.05, Number(next.start)) : start + 0.25);
-        return {
-          index: idx + 1,
-          start,
-          end,
-          text: String(item.text ?? item.word ?? '').trim(),
-          lineNo: idx + 1,
-        };
-      });
-      return { format: 'whisper-words-json', rawGranularity: 'word', rawItems };
-    }
-  }
-
-  throw new Error('Unrecognized captions JSON schema');
+    const text = format === 'deepgram-json' ? item?.punctuated_word ?? item?.word : item?.text ?? item?.word;
+    return {
+      index: idx + 1, start, end, lineNo: idx + 1,
+      text: typeof text === 'string' || typeof text === 'number' ? String(text).trim() : '',
+      ...(format === 'remotion-captions-json' ? { pageBreakAfter: Boolean(item?.pageBreakAfter) } : {}),
+    };
+  });
+  return { format, rawGranularity, rawItems };
 }
 
 /**

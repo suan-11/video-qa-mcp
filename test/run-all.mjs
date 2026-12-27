@@ -1,5 +1,7 @@
 // @ts-check
 import { run as runTiers } from './unit-tiers-waivers.test.mjs';
+import { run as runProc } from './unit-proc.test.mjs';
+import { run as runBlindReview } from './unit-blind-review.test.mjs';
 import { run as runProbes } from './unit-probes.test.mjs';
 import { run as runFacts } from './unit-facts.test.mjs';
 import { run as runFactsExtractors } from './unit-facts-extractors.test.mjs';
@@ -17,6 +19,8 @@ import { run as runE2e } from './e2e-mcp-cli.test.mjs';
 
 /** @type {Array<[string, () => Promise<void>]>} */
 const suites = [
+  ['unit-proc', runProc],
+  ['unit-blind-review', runBlindReview],
   ['unit-tiers-waivers', runTiers],
   ['unit-probes', runProbes],
   ['unit-facts', runFacts],

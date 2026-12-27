@@ -4,6 +4,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { BEATS_PROTOCOL, buildBeatMap, gridFromBeatMap, loadBeatMap } from '../src/lib/beat-map.mjs';
+import { runRhythmProbe, runRhythmProbeAsync } from '../src/lib/rhythm-probe.mjs';
+import { applyWaiversAndSummarize, probePassed } from '../src/lib/tiers.mjs';
 
 const SR = 8000;
 
@@ -30,6 +32,12 @@ function synthTrack(durationSec, hits) {
 }
 
 export async function run() {
+  // At 100 envelope samples per second this exceeds V8's call argument limit.
+  const long = buildBeatMap(new Float32Array(SR * 1800), { bpm: 120 });
+  assert.equal(long.status, 'OK');
+  assert.equal(long.beats.length, 3600);
+  assert.ok(long.bars.every((bar) => Number.isFinite(bar.energy)));
+
   // 1. 120 BPM with accented beat 1 per bar and energy doubling at bar 8 -> BPM, downbeat, drop, frames
   const period = 0.5;
   const duration = 32.0; // 16 bars of 4 beats
@@ -96,9 +104,46 @@ export async function run() {
     assert.equal(grid.period, loaded.period);
     assert.equal(grid.source, 'beats_file');
 
+    // A legacy grid without status, sections or bars still scores distinct cuts.
+    const legacy = { protocol: BEATS_PROTOCOL, bpm: 120, period: 0.5, phase: 0, beats: [{ t: 0 }, { t: 0.5 }, { t: 1 }] };
+    writeFileSync(file, JSON.stringify(legacy));
+    assert.deepEqual(loadBeatMap(file), legacy);
+    const video = path.join(dir, 'tiny.y4m');
+    writeFileSync(video, 'YUV4MPEG2 W2 H2 F1:1 Ip A1:1 C420\n' + 'FRAME\n123456'.repeat(2));
+    const probe = (cuts) => runRhythmProbeAsync(video, { beatsPath: file, events: 'cuts', cuts });
+    const distinct = await probe([0.5, 1]);
+    assert.equal(distinct.status, 'OK');
+    assert.ok('onBeatCount' in distinct && distinct.onBeatCount === 2);
+    for (const cuts of [[], [0.5, 0.5], [null, '', false, 0.5], [1, 2], [3, 4]]) {
+      const result = await probe(cuts);
+      assert.equal(result.status, 'INSUFFICIENT_DATA', JSON.stringify(cuts));
+      assert.equal(probePassed(result.status, applyWaiversAndSummarize(result.findings).tiers, true), false);
+    }
+
+    // A cut at EOF has no following frame. Do not count it or later scene starts.
+    const timelinePath = path.join(dir, 'scenes.json');
+    writeFileSync(timelinePath, JSON.stringify([{ start: 0.5 }, { start: 2 }, { start: 4 }]));
+    const timeline = await runRhythmProbeAsync(video, { beatsPath: file, events: 'cuts', timelinePath });
+    assert.equal(timeline.status, 'INSUFFICIENT_DATA');
+    assert.deepEqual(timeline.cuts, [0.5]);
+    const sync = runRhythmProbe(video, { timelinePath });
+    assert.ok('cuts' in sync);
+    assert.deepEqual(sync.cuts, [0.5]);
+
     const badFile = path.join(dir, 'bad.json');
     writeFileSync(badFile, JSON.stringify({ protocol: 'wrong/0' }), 'utf8');
     assert.throws(() => loadBeatMap(badFile), /Not a video-qa\.beats\/1/);
+    for (const override of [
+      { status: 'INSUFFICIENT_DATA' }, { bpm: -120 }, { period: '0.5' }, { period: loaded.period * 2 },
+      { beats: [] }, { beats: [{}] }, { beats: [{ t: 1 }, { t: 0 }] },
+      { bars: {} }, { bars: [null] }, { bars: [{ t: null }] }, { bars: [{ t: '2' }] },
+      { bars: [{ t: -1 }] }, { bars: [{ t: 2 }, { t: 0 }] }, { bars: [{ t: 2 }, { t: 2 }] },
+      { sections: [{ from: 0, to: 4, phase: 'bad' }] },
+      { sections: [{ from: 2, to: 1, phase: 0 }] }, { drop: { t: null } },
+    ]) {
+      writeFileSync(badFile, JSON.stringify({ ...loaded, ...override }));
+      assert.throws(() => loadBeatMap(badFile), /beats file/i, JSON.stringify(override));
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -14,6 +14,17 @@ export const WAIVABLE_JUDGES = Object.fromEntries(
     .map(([code, meta]) => [code, meta.summary]),
 );
 
+function waiverReason(w) {
+  return typeof w?.reason === 'string' ? w.reason.trim() : '';
+}
+
+function waiverBaseDir(filePath) {
+  const dir = path.dirname(path.resolve(filePath));
+  const name = path.basename(dir);
+  const isConfigDir = (process.platform === 'win32' ? name.toLowerCase() : name) === '.video-qa';
+  return isConfigDir ? path.dirname(dir) : dir;
+}
+
 /**
  * Validate a single waiver entry.
  * @param {any} w
@@ -26,7 +37,7 @@ export function validateWaiver(w) {
   }
   if (!w.judge || typeof w.judge !== 'string') {
     errors.push('Missing judge (finding code to waive)');
-  } else if (!FINDING_CODES[w.judge]) {
+  } else if (!Object.hasOwn(FINDING_CODES, w.judge)) {
     errors.push(`Unknown judge "${w.judge}"`);
   } else if (tierOf(w.judge) !== 'reflex') {
     errors.push(`Judge "${w.judge}" is tier "${tierOf(w.judge)}" and cannot be waived`);
@@ -48,8 +59,11 @@ export function validateWaiver(w) {
     }
   }
 
-  const reason = String(w.reason ?? '').trim();
-  if (reason.length < WAIVER_MIN_REASON) {
+  if (w.target !== undefined && (typeof w.target !== 'string' || !w.target.trim())) {
+    errors.push('Optional "target" must be a non-empty file path');
+  }
+
+  if (waiverReason(w).length < WAIVER_MIN_REASON) {
     errors.push(`Reason must be >= ${WAIVER_MIN_REASON} characters specific to this video`);
   }
 
@@ -59,12 +73,14 @@ export function validateWaiver(w) {
 /**
  * Audit a list of waiver entries for structural validity, verbatim reuse, and house-style promotion.
  * @param {any[]} waivers
+ * @param {string} [baseDir] Directory for resolving relative waiver targets.
+ * @param {string|string[]|null} [targetPaths] Without targets only global waivers are active.
  */
-export function auditWaivers(waivers) {
+export function auditWaivers(waivers, baseDir = process.cwd(), targetPaths = null) {
   const list = Array.isArray(waivers) ? waivers : [];
   const reasonCounts = new Map();
   for (const w of list) {
-    const r = String(w?.reason ?? '').trim();
+    const r = waiverReason(w);
     if (r) reasonCounts.set(r, (reasonCounts.get(r) || 0) + 1);
   }
   const dupReasons = new Set([...reasonCounts.entries()].filter(([, n]) => n >= 2).map(([r]) => r));
@@ -77,14 +93,14 @@ export function auditWaivers(waivers) {
   for (let i = 0; i < list.length; i++) {
     const w = list[i];
     const check = validateWaiver(w);
-    const reason = String(w?.reason ?? '').trim();
+    const reason = waiverReason(w);
     const isReused = Boolean(reason && dupReasons.has(reason));
     if (isReused) reused.push(reason);
 
     if (!check.ok || isReused) {
       invalid.push({
         index: i,
-        judge: w?.judge ?? '(missing)',
+        judge: typeof w?.judge === 'string' ? w.judge : '(missing)',
         structuralInvalid: !check.ok,
         reused: isReused,
         errors: isReused ? [...check.errors, 'Reason reused verbatim across multiple waivers'] : check.errors,
@@ -102,24 +118,17 @@ export function auditWaivers(waivers) {
     .filter(([, count]) => count >= HOUSE_STYLE_THRESHOLD)
     .map(([judge, count]) => ({ judge, count }));
 
-  const activeJudges = new Set(
-    valid.filter((v) => !(typeof v.waiver.rule === 'string' && v.waiver.rule.trim())).map((v) => v.waiver.judge),
-  );
-  /** @type {Map<string, Set<string>>} */
-  const activeRuleWaivers = new Map();
-  for (const v of valid) {
-    const rule = typeof v.waiver.rule === 'string' ? v.waiver.rule.trim() : '';
-    if (!rule) continue;
-    if (!activeRuleWaivers.has(v.waiver.judge)) activeRuleWaivers.set(v.waiver.judge, new Set());
-    activeRuleWaivers.get(v.waiver.judge).add(rule);
-  }
-  return { valid, invalid, reused: [...new Set(reused)], houseStyle, activeJudges, activeRuleWaivers };
+  // Keep the root with the audit so per-finding lookups use the same scope as initial loading.
+  const audit = { valid, invalid, reused: [...new Set(reused)], houseStyle, baseDir };
+  return { ...audit, ...activeWaiversForTarget(audit, targetPaths) };
 }
+
+/** @typedef {{ valid: Array<{ waiver: { judge: string, target?: string, rule?: string } }>, baseDir?: string }} WaiverScope */
 
 /**
  * Filter valid blanket judges and rule-scoped waivers by optional target path(s).
  * Waivers without `target` apply globally within the directory.
- * @param {{ valid: Array<{ waiver: { judge: string, target?: string, rule?: string } }>, activeJudges: Set<string>, activeRuleWaivers?: Map<string, Set<string>> }} audit
+ * @param {WaiverScope} audit
  * @param {string | string[] | null | undefined} targetPaths
  * @returns {{ activeJudges: Set<string>, activeRuleWaivers: Map<string, Set<string>> }}
  */
@@ -127,26 +136,15 @@ export function activeWaiversForTarget(audit, targetPaths) {
   const list = Array.isArray(targetPaths)
     ? targetPaths
     : (targetPaths ? [targetPaths] : []);
-  if (!list.length) {
-    return {
-      activeJudges: audit.activeJudges,
-      activeRuleWaivers: audit.activeRuleWaivers ?? new Map(),
-    };
-  }
-
-  const resolved = list.map((p) => path.resolve(String(p)));
+  const resolved = list.filter((p) => typeof p === 'string' && p.trim()).map((p) => path.resolve(p));
   const activeJudges = new Set();
   /** @type {Map<string, Set<string>>} */
   const activeRuleWaivers = new Map();
   for (const item of audit.valid) {
-    const t = item.waiver?.target ? String(item.waiver.target).trim() : '';
-    const matches = !t || resolved.some((abs) => {
-      const normT = t.replace(/\\/g, '/');
-      const resolvedT = path.resolve(t);
-      const normAbs = abs.replace(/\\/g, '/');
-      return path.basename(abs) === t || abs === resolvedT || normAbs.endsWith(`/${normT}`);
-    });
-    if (!matches) continue;
+    if (item.waiver.target !== undefined) {
+      const target = path.resolve(audit.baseDir ?? process.cwd(), item.waiver.target.trim().replace(/\\/g, '/'));
+      if (!resolved.some((abs) => path.relative(target, abs) === '')) continue;
+    }
     const rule = typeof item.waiver?.rule === 'string' ? item.waiver.rule.trim() : '';
     if (rule) {
       if (!activeRuleWaivers.has(item.waiver.judge)) activeRuleWaivers.set(item.waiver.judge, new Set());
@@ -160,7 +158,7 @@ export function activeWaiversForTarget(audit, targetPaths) {
 
 /**
  * Filter valid waiver judges by optional target path(s).
- * @param {{ valid: Array<{ waiver: { judge: string, target?: string, rule?: string } }>, activeJudges: Set<string>, activeRuleWaivers?: Map<string, Set<string>> }} audit
+ * @param {WaiverScope} audit
  * @param {string | string[] | null | undefined} targetPaths
  * @returns {Set<string>}
  */
@@ -179,7 +177,7 @@ export function loadAndAuditWaivers(filePath, targetPaths) {
   }
   let raw;
   try {
-    raw = JSON.parse(readFileSync(filePath, 'utf8'));
+    raw = JSON.parse(readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
   } catch (err) {
     return {
       exists: true,
@@ -199,12 +197,7 @@ export function loadAndAuditWaivers(filePath, targetPaths) {
       audit: auditWaivers([]),
     };
   }
-  const audit = auditWaivers(list);
-  if (targetPaths) {
-    const filtered = activeWaiversForTarget(audit, targetPaths);
-    audit.activeJudges = filtered.activeJudges;
-    audit.activeRuleWaivers = filtered.activeRuleWaivers;
-  }
+  const audit = auditWaivers(list, waiverBaseDir(filePath), targetPaths);
   return { exists: true, path: filePath, waivers: list, audit };
 }
 
@@ -231,7 +224,7 @@ export async function addWaiverEntry(filePath, entry) {
   };
 
   const nextList = [...loaded.waivers, nextEntry];
-  const audit = auditWaivers(nextList);
+  const audit = auditWaivers(nextList, waiverBaseDir(filePath));
   const reusedMatch = audit.invalid.find((inv) => inv.index === nextList.length - 1 && inv.reused);
   if (reusedMatch) {
     throw new Error('Waiver reason is identical to an existing waiver; write a specific reason for this case');

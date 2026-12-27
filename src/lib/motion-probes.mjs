@@ -1,5 +1,5 @@
 // @ts-check
-import { ffmpegArgv, runAsync, runSync } from './proc.mjs';
+import { createFrameReader, ffmpegArgv, runAsync, runSync } from './proc.mjs';
 
 export const MOTION_FPS = 8;
 export const DENSITY_FPS = 4;
@@ -98,54 +98,60 @@ function median(arr) {
  *           maxBlocks?: number, minMotionCv?: number }} [opts]
  */
 export function analyzeMotionBuffer(rawGray, opts = {}) {
+  const motion = createMotionAnalyzer(opts);
+  if (rawGray.length % motion.frameSize) return decodeFailure();
+  createFrameReader(motion.frameSize, motion.push)(rawGray);
+  return motion.finish();
+}
+
+/** @param {Parameters<typeof analyzeMotionBuffer>[1]} [opts] */
+export function createMotionAnalyzer(opts = {}) {
   const w = opts.w ?? FRAME_W;
   const h = opts.h ?? FRAME_H;
   const fps = opts.fps ?? MOTION_FPS;
   const cell = opts.cell ?? 8;
   const thr = opts.thr ?? 12;
+  const frameSize = w * h;
+  const stride = Math.max(1, Math.round(fps / DENSITY_FPS));
+  const shares = [];
+  const blockCounts = [];
+  const subDiff = [];
+  let n = 0;
+  let prev;
+  let prevSub;
+
+  // Retain just the previous frame at each sampling rate, even across pipe writes.
+  function push(cur) {
+    if (prev) {
+      const { cols, rows, mask, share } = cellMask(prev, cur, w, h, cell, thr);
+      shares.push(share);
+      blockCounts.push(countConnectedBlocks(mask, cols, rows));
+    }
+    if (n % stride === 0) {
+      if (prevSub) {
+        let sum = 0;
+        for (let k = 0; k < frameSize; k += 5) sum += Math.abs(cur[k] - prevSub[k]);
+        subDiff.push(sum / Math.ceil(frameSize / 5));
+      }
+      prevSub = cur;
+    }
+    prev = cur;
+    n++;
+  }
+  return { frameSize, push, finish: () => summarizeMotion(n, shares, blockCounts, subDiff, fps / stride, opts) };
+}
+
+function summarizeMotion(n, shares, blockCounts, subDiff, effFps, opts) {
+  if (n < 16) {
+    return { ok: false, reason: 'INSUFFICIENT_FRAMES', frames: n, metrics: null, findings: [] };
+  }
   const maxStaticSec = opts.maxStaticSec ?? 3.5;
   const maxSparseRatio = opts.maxSparseRatio ?? 0.25;
   const maxAreaShare = opts.maxAreaShare ?? 0.33;
   const maxBlocks = opts.maxBlocks ?? 6;
   const minMotionCv = opts.minMotionCv ?? 0.30;
-
-  const frameSize = w * h;
-  const n = Math.floor(rawGray.length / frameSize);
-  if (n < 16) {
-    return { ok: false, reason: 'INSUFFICIENT_FRAMES', frames: n, metrics: null, findings: [] };
-  }
-
-  // 1. 8fps concurrency metrics
-  const shares = [];
-  const blockCounts = [];
-  for (let i = 1; i < n; i++) {
-    const prev = rawGray.subarray((i - 1) * frameSize, i * frameSize);
-    const cur = rawGray.subarray(i * frameSize, (i + 1) * frameSize);
-    const { cols, rows, mask, share } = cellMask(prev, cur, w, h, cell, thr);
-    shares.push(share);
-    blockCounts.push(countConnectedBlocks(mask, cols, rows));
-  }
   const medianAreaShare = median(shares);
   const medianBlocks = median(blockCounts);
-
-  // 2. 4fps sub-sampled frame-diff series (even frames when fps=8)
-  const stride = Math.max(1, Math.round(fps / DENSITY_FPS));
-  const subDiff = [];
-  let prevSub = 0;
-  for (let i = stride; i < n; i += stride) {
-    const a = prevSub * frameSize;
-    const b = i * frameSize;
-    let sum = 0;
-    let cnt = 0;
-    for (let k = 0; k < frameSize; k += 5) {
-      sum += Math.abs(rawGray[b + k] - rawGray[a + k]);
-      cnt++;
-    }
-    subDiff.push(sum / Math.max(1, cnt));
-    prevSub = i;
-  }
-
-  const effFps = fps / stride;
   const meanDiff = subDiff.reduce((a, b) => a + b, 0) / Math.max(1, subDiff.length);
   const sdDiff = Math.sqrt(subDiff.reduce((a, b) => a + (b - meanDiff) ** 2, 0) / Math.max(1, subDiff.length));
   const motionCv = meanDiff > 0 ? sdDiff / meanDiff : 0;
@@ -326,6 +332,16 @@ export function resolveSafeZoneProfile(mode, width, height, platform) {
  * @param {{ w?: number, h?: number, fps?: number, profile?: string, edgeThresh?: number, maxEdgeShare?: number }} [opts]
  */
 export function analyzeSafeZones(rawGray, opts = {}) {
+  const zones = createSafeZoneAnalyzer(opts);
+  if (rawGray.length % zones.frameSize) {
+    return { profile: opts.profile ?? 'portrait', checked: false, reason: 'FFMPEG_DECODE_FAILED', zones: {}, findings: [] };
+  }
+  createFrameReader(zones.frameSize, zones.push)(rawGray);
+  return zones.finish();
+}
+
+/** @param {Parameters<typeof analyzeSafeZones>[1]} [opts] */
+export function createSafeZoneAnalyzer(opts = {}) {
   const w = opts.w ?? FRAME_W;
   const h = opts.h ?? FRAME_H;
   const fps = opts.fps ?? MOTION_FPS;
@@ -334,16 +350,6 @@ export function analyzeSafeZones(rawGray, opts = {}) {
   const maxEdgeShare = opts.maxEdgeShare ?? 0.035;
 
   const frameSize = w * h;
-  const n = Math.floor(rawGray.length / frameSize);
-  if (n < 1) {
-    return {
-      profile,
-      checked: false,
-      reason: 'INSUFFICIENT_FRAMES',
-      zones: /** @type {Record<string, { intrudedFrames: number, sampledFrames: number, peakEdgeShare: number, worstAtSec: number|null, intruded: boolean }>} */ ({}),
-      findings: [],
-    };
-  }
 
   /** @type {Record<string, { x0: number, y0: number, x1: number, y1: number }>} */
   const zoneDefs = {};
@@ -376,9 +382,11 @@ export function analyzeSafeZones(rawGray, opts = {}) {
   }
 
   let sampled = 0;
-  for (let i = 0; i < n; i += stride) {
+  let frames = 0;
+  function push(rawGray) {
+    const i = frames++;
+    if (i % stride !== 0) return;
     sampled++;
-    const base = i * frameSize;
     const tSec = Number((i / fps).toFixed(2));
     for (const [name, z] of Object.entries(zoneDefs)) {
       const xStart = Math.max(1, z.x0);
@@ -391,7 +399,7 @@ export function analyzeSafeZones(rawGray, opts = {}) {
       const rowSpan = Math.max(0, xEnd - xStart);
       const hEdge = new Uint8Array(rowSpan);
       for (let y = yStart; y < yEnd; y++) {
-        const row = base + y * w;
+        const row = y * w;
         for (let i = 0; i < rowSpan; i++) {
           const x = xStart + i;
           hEdge[i] = Math.abs(rawGray[row + x] - rawGray[row + x - 1]) >= edgeThresh ? 1 : 0;
@@ -418,10 +426,15 @@ export function analyzeSafeZones(rawGray, opts = {}) {
     }
   }
 
+  return { frameSize, push, finish: () => summarizeSafeZones(profile, stats, sampled, maxEdgeShare) };
+}
+
+function summarizeSafeZones(profile, stats, sampled, maxEdgeShare) {
   const minFrames = sampled <= 3 ? 1 : 2;
   /** @type {Record<string, { intrudedFrames: number, sampledFrames: number, peakEdgeShare: number, worstAtSec: number|null, intruded: boolean }>} */
   const zones = {};
   const findings = [];
+  if (!sampled) return { profile, checked: false, reason: 'INSUFFICIENT_FRAMES', zones, findings };
   for (const [name, st] of Object.entries(stats)) {
     const intruded = st.intrudedFrames >= minFrames && st.intrudedFrames / Math.max(1, sampled) >= 0.25;
     zones[name] = {
@@ -443,36 +456,38 @@ export function analyzeSafeZones(rawGray, opts = {}) {
   return { profile, checked: true, sampledFrames: sampled, zones, findings };
 }
 
+function decodeFailure() {
+  return { ok: false, reason: 'FFMPEG_DECODE_FAILED', frames: 0, metrics: null, findings: [] };
+}
+
 /**
  * Decode a video once at 8fps 480x270 gray and run all motion/density probes.
  * @param {string} file
- * @param {Parameters<typeof analyzeMotionBuffer>[1]} [opts]
+ * @param {Parameters<typeof analyzeMotionBuffer>[1] & { timeoutMs?: number }} [opts]
  */
 export function runMotionProbes(file, opts = {}) {
   const r = runSync([
     ...ffmpegArgv(), '-v', 'error', '-i', file,
     '-vf', `fps=${MOTION_FPS},scale=${FRAME_W}:${FRAME_H}`,
     '-f', 'rawvideo', '-pix_fmt', 'gray', '-',
-  ], { maxBuffer: 1 << 30 });
-  if (r.status !== 0) {
-    return { ok: false, reason: 'FFMPEG_DECODE_FAILED', frames: 0, metrics: null, findings: [] };
-  }
+  ], { maxBuffer: 1 << 30, timeout: opts.timeoutMs });
+  if (r.status !== 0) return decodeFailure();
   return analyzeMotionBuffer(r.stdoutBuf, opts);
 }
 
 /**
  * Asynchronously decode a video once at 8fps 480x270 gray and run all motion/density probes.
  * @param {string} file
- * @param {Parameters<typeof analyzeMotionBuffer>[1]} [opts]
+ * @param {Parameters<typeof analyzeMotionBuffer>[1] & { timeoutMs?: number, signal?: AbortSignal }} [opts]
  */
 export async function runMotionProbesAsync(file, opts = {}) {
+  const motion = createMotionAnalyzer(opts);
+  const read = createFrameReader(motion.frameSize, motion.push);
   const r = await runAsync([
     ...ffmpegArgv(), '-v', 'error', '-i', file,
     '-vf', `fps=${MOTION_FPS},scale=${FRAME_W}:${FRAME_H}`,
     '-f', 'rawvideo', '-pix_fmt', 'gray', '-',
-  ], { maxBuffer: 1 << 30 });
-  if (r.status !== 0) {
-    return { ok: false, reason: 'FFMPEG_DECODE_FAILED', frames: 0, metrics: null, findings: [] };
-  }
-  return analyzeMotionBuffer(r.stdoutBuf, opts);
+  ], { onStdout: read, timeout: opts.timeoutMs, signal: opts.signal });
+  if (r.status !== 0 || read.pendingBytes()) return decodeFailure();
+  return motion.finish();
 }

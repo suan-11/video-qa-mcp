@@ -27,6 +27,8 @@ export async function run() {
     writeFileSync(hfHtml, `<!doctype html>
 <html><body>
   <div data-composition-id="main">
+    <!-- <section data-start="1"></section>
+         <section data-start="2"></section> -->
     <section data-start="0" data-duration="2.5"></section>
     <section data-start="2.5s" data-duration="3.0"></section>
     <section data-start="5500ms" data-duration="2.0"></section>

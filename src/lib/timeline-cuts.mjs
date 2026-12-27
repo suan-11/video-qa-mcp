@@ -57,7 +57,8 @@ export function extractTimelineCuts(timelinePath, opts = {}) {
   if (ext === '.html' || ext === '.htm') {
     const cuts = [];
     const tagRe = /<([a-z][a-z0-9:-]*)\b([^>]*\bdata-start\s*=[^>]*)>/gi;
-    for (const m of raw.matchAll(tagRe)) {
+    const html = raw.replace(/<!--[\s\S]*?-->/g, ' ');
+    for (const m of html.matchAll(tagRe)) {
       const tagName = m[1].toLowerCase();
       const attrs = m[2];
       if (tagName === 'audio') continue;

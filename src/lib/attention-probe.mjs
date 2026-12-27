@@ -1,5 +1,5 @@
 // @ts-check
-import { ffmpegArgv, runAsync } from './proc.mjs';
+import { createFrameReader, ffmpegArgv, runAsync } from './proc.mjs';
 import { probeMediaInfoAsync } from './media-scan.mjs';
 import { pcmFromF32le } from './beat-map.mjs';
 
@@ -117,37 +117,29 @@ function analyzeAudioSignals(samples, secCount) {
  * }} [opts]
  */
 export function analyzeAttentionBuffers(rgbBuf, opts = {}) {
+  const analyzer = createAttentionAnalyzer(opts);
+  analyzer.write(rgbBuf);
+  return analyzer.finish();
+}
+
+/** @param {Parameters<typeof analyzeAttentionBuffers>[1] & { videoDuration?: number }} [opts] */
+export function createAttentionAnalyzer(opts = {}) {
   const w = opts.w ?? ATTN_W;
   const h = opts.h ?? ATTN_H;
-  const fps = opts.fps ?? ATTN_FPS;
-  const maxValleySec = opts.maxValleySec ?? 2.0;
-  const valleyAttentionThr = opts.valleyAttentionThr ?? 24;
-  const maxDeadTailSec = opts.maxDeadTailSec ?? 1.5;
-  const darkFrameRatioMax = opts.darkFrameRatioMax ?? 0.60;
-
   const pxCount = w * h;
-  const frameBytes = pxCount * 3;
-  const n = Math.floor(rgbBuf.length / frameBytes);
-  if (n < 2) {
-    return { ok: false, reason: 'INSUFFICIENT_FRAMES', frames: n, curve: [], findings: [] };
-  }
-
-  const duration = n / fps;
-  const secCount = Math.max(1, Math.floor(duration));
-
-  /** @type {Uint8Array[]} */
-  const grays = new Array(n);
+  // Reuse one grayscale frame. Only compact statistics are needed for scoring.
+  const gray = new Uint8Array(pxCount);
   /** @type {Float32Array[]} */
-  const hists = new Array(n);
-  const frameDiff = new Float64Array(n);
-  const frameLuma = new Float64Array(n);
-  const frameSat = new Float64Array(n);
-  const frameColor = new Float64Array(n);
+  const hists = [];
+  const frameDiff = [];
+  const frameLuma = [];
+  const frameSat = [];
+  const frameColor = [];
   let darkFrames = 0;
 
-  for (let i = 0; i < n; i++) {
-    const base = i * frameBytes;
-    const gArr = new Uint8Array(pxCount);
+  const write = createFrameReader(pxCount * 3, rgb => {
+    const i = hists.length;
+    let dsum = 0;
     const hist = new Float32Array(24); // 8 bins each for R, G, B
     let lSum = 0;
     let sSum = 0;
@@ -157,11 +149,12 @@ export function analyzeAttentionBuffers(rgbBuf, opts = {}) {
     let ybSq = 0;
 
     for (let p = 0; p < pxCount; p++) {
-      const r = rgbBuf[base + p * 3];
-      const g = rgbBuf[base + p * 3 + 1];
-      const b = rgbBuf[base + p * 3 + 2];
+      const r = rgb[p * 3];
+      const g = rgb[p * 3 + 1];
+      const b = rgb[p * 3 + 2];
       const y = (77 * r + 150 * g + 29 * b) >> 8;
-      gArr[p] = y;
+      dsum += Math.abs(y - gray[p]);
+      gray[p] = y;
       lSum += y;
       const mx = r >= g ? (r >= b ? r : b) : (g >= b ? g : b);
       const mn = r <= g ? (r <= b ? r : b) : (g <= b ? g : b);
@@ -179,7 +172,7 @@ export function analyzeAttentionBuffers(rgbBuf, opts = {}) {
       hist[16 + (b >> 5)]++;
     }
     for (let k = 0; k < 24; k++) hist[k] /= pxCount;
-    grays[i] = gArr;
+    frameDiff[i] = i ? dsum / pxCount : 0;
     hists[i] = hist;
     const yAvg = lSum / pxCount;
     frameLuma[i] = yAvg;
@@ -191,17 +184,33 @@ export function analyzeAttentionBuffers(rgbBuf, opts = {}) {
     const rgS = Math.sqrt(Math.max(0, rgSq / pxCount - rgM * rgM));
     const ybS = Math.sqrt(Math.max(0, ybSq / pxCount - ybM * ybM));
     frameColor[i] = Math.sqrt(rgS * rgS + ybS * ybS) + 0.3 * Math.sqrt(rgM * rgM + ybM * ybM);
+  });
+  return {
+    write,
+    get frameCount() { return hists.length; },
+    finish: (audioSamples = opts.audioSamples) => summarizeAttention(
+      { hists, frameDiff, frameLuma, frameSat, frameColor, darkFrames }, { ...opts, audioSamples },
+    ),
+  };
+}
 
-    if (i > 0) {
-      const prev = grays[i - 1];
-      let dsum = 0;
-      for (let p = 0; p < pxCount; p++) dsum += Math.abs(gArr[p] - prev[p]);
-      frameDiff[i] = dsum / pxCount;
-    }
+function summarizeAttention({ hists, frameDiff, frameLuma, frameSat, frameColor, darkFrames }, opts) {
+  const n = hists.length;
+  if (n < 2) {
+    return { ok: false, reason: 'INSUFFICIENT_FRAMES', frames: n, curve: [], findings: [] };
   }
+  const fps = opts.fps ?? ATTN_FPS;
+  const maxValleySec = opts.maxValleySec ?? 2.0;
+  const valleyAttentionThr = opts.valleyAttentionThr ?? 24;
+  const maxDeadTailSec = opts.maxDeadTailSec ?? 1.5;
+  const darkFrameRatioMax = opts.darkFrameRatioMax ?? 0.60;
+  // The final sample can cover less than one frame period. Never extend the
+  // curve beyond decoded samples when metadata includes a longer audio tail.
+  const duration = opts.videoDuration > (n - 1) / fps ? Math.min(opts.videoDuration, n / fps) : n / fps;
+  const secCount = Math.ceil(duration);
 
   // Coarse visual accent peaks (for SFX coverage check)
-  const diffMed = percentile(Array.from(frameDiff.subarray(1)), 0.5);
+  const diffMed = percentile(frameDiff.slice(1), 0.5);
   const accentThr = Math.max(7.5, diffMed * 2.5);
   /** @type {number[]} */
   const visualAccentTimes = [];
@@ -304,8 +313,8 @@ export function analyzeAttentionBuffers(rgbBuf, opts = {}) {
     }
   }
   if (vStart >= 0) {
-    const dur = curve.length - vStart;
-    if (dur > maxValleySec) valleys.push({ startSec: vStart, endSec: curve.length, durationSec: dur, minAttention: vMin });
+    const dur = r3(duration - vStart);
+    if (dur > maxValleySec) valleys.push({ startSec: vStart, endSec: r3(duration), durationSec: dur, minAttention: vMin });
   }
 
   // Dead tail: trailing static frames from end of video
@@ -314,7 +323,7 @@ export function analyzeAttentionBuffers(rgbBuf, opts = {}) {
     if (frameDiff[i] < 1.2) staticTailFrames++;
     else break;
   }
-  const deadTailSec = r2(staticTailFrames / fps);
+  const deadTailSec = r2(Math.max(0, duration - (n - staticTailFrames) / fps));
 
   // Top 3 swipe-away risk timestamps (spaced >= 3s apart)
   const riskCandidates = curve.map((c, idx) => {
@@ -405,7 +414,7 @@ export function analyzeAttentionBuffers(rgbBuf, opts = {}) {
   }
 
   const meanAttention = curve.length
-    ? Math.round(curve.reduce((s, c) => s + c.attention, 0) / curve.length)
+    ? Math.round(curve.reduce((s, c) => s + c.attention * Math.min(1, duration - c.sec), 0) / duration)
     : 0;
   let attentionScore = Math.min(100, Math.round(meanAttention * 1.15 + 15));
   attentionScore -= Math.min(35, valleys.length * 12);
@@ -444,11 +453,12 @@ export async function runAttentionProbeAsync(videoPath, opts = {}) {
     };
   }
 
+  const analyzer = createAttentionAnalyzer({ ...opts, hasAudio: info.hasAudio, videoDuration: info.videoDuration });
   const videoPromise = runAsync([
     ...ffmpegArgv(), '-v', 'error', '-i', videoPath,
-    '-map', '0:v:0', '-vf', `fps=${ATTN_FPS},scale=${ATTN_W}:${ATTN_H},format=rgb24`,
+    '-map', '0:v:0', '-vf', `fps=${ATTN_FPS}:eof_action=pass,scale=${ATTN_W}:${ATTN_H},format=rgb24`,
     '-f', 'rawvideo', 'pipe:1',
-  ], { maxBuffer: 1 << 29 });
+  ], { onStdout: analyzer.write });
 
   const audioPromise = info.hasAudio
     ? runAsync([
@@ -458,7 +468,7 @@ export async function runAttentionProbeAsync(videoPath, opts = {}) {
     : Promise.resolve(null);
 
   const [vRes, aRes] = await Promise.all([videoPromise, audioPromise]);
-  if (vRes.status !== 0 || !vRes.stdoutBuf.length) {
+  if (vRes.status !== 0 || !analyzer.frameCount || analyzer.write.pendingBytes()) {
     return {
       status: 'ERROR',
       file: videoPath,
@@ -469,14 +479,7 @@ export async function runAttentionProbeAsync(videoPath, opts = {}) {
   const audioSamples = aRes && aRes.status === 0 && aRes.stdoutBuf.length
     ? pcmFromF32le(aRes.stdoutBuf)
     : null;
-  const res = analyzeAttentionBuffers(vRes.stdoutBuf, {
-    w: ATTN_W,
-    h: ATTN_H,
-    fps: ATTN_FPS,
-    audioSamples,
-    hasAudio: info.hasAudio,
-    ...opts,
-  });
+  const res = analyzer.finish(audioSamples);
 
   if (!res.ok) {
     return { status: 'INSUFFICIENT_DATA', reason: res.reason, file: videoPath, findings: [] };

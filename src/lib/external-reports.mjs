@@ -33,6 +33,43 @@ function invalidReport(reportPath, reason) {
   };
 }
 
+function issueMessage(item) {
+  return typeof item === 'string' ? item : item?.message ?? item?.says ?? item?.description ?? item?.error;
+}
+
+function nonBlank(value) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function numeric(value) {
+  return Number.isFinite(value) || (nonBlank(value) && Number.isFinite(Number(value)));
+}
+
+function validIssue(item) {
+  if (typeof item === 'string') return nonBlank(item);
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+  const message = issueMessage(item);
+  const rule = item.rule ?? item.code ?? item.check;
+  const level = item.level ?? item.severity;
+  const at = item.at ?? item.time;
+  return (nonBlank(message) || nonBlank(rule)) &&
+    (message == null || typeof message === 'string') &&
+    (rule == null || nonBlank(rule) || Number.isFinite(rule)) &&
+    (level == null || nonBlank(level)) &&
+    (at == null || typeof at === 'string' || Number.isFinite(at));
+}
+
+// Keep a producer's explicit failure separate from individually waivable rules.
+function recordSourceFailure(engine, summary, findings, domain = null, errors = []) {
+  summary.error = Math.max(1, summary.error, errors.length);
+  const message = issueMessage(errors[0]);
+  findings.push({
+    code: 'external.report_failed', at: null,
+    message: `[${engine}] ${domain || 'Source'} check reported failure` + (typeof message === 'string' ? ': ' + message : ''),
+    detail: { engine, domain, ...(errors.length ? { errors } : {}) },
+  });
+}
+
 function loadAiAnimCheck(reportPath, report) {
   if (report.schema !== 'ai-anim.check/v1' || report.status !== 'complete') {
     return invalidReport(reportPath, 'ai-anim check report is incomplete or uses an unsupported schema');
@@ -105,7 +142,7 @@ export function loadExternalReport(reportPath) {
 
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync(reportPath, 'utf8'));
+    parsed = JSON.parse(readFileSync(reportPath, 'utf8').replace(/^\uFEFF/, ''));
   } catch (err) {
     return invalidReport(reportPath, `Failed to parse external QA report JSON: ${err.message}`);
   }
@@ -117,9 +154,23 @@ export function loadExternalReport(reportPath) {
     return loadAiAnimCheck(reportPath, parsed);
   }
 
+  const errors = 'errors' in parsed ? parsed.errors : [];
+  if (!Array.isArray(errors) || !errors.every(validIssue)) {
+    return invalidReport(reportPath, 'Malformed external QA report errors');
+  }
+  // HyperFrames can also emit aggregate passed/findings arrays and fps.
+  const hasHfDomain = HYPERFRAMES_DOMAINS.some((d) => d in parsed);
+
   // 1. raea check -o check.json
-  if (Array.isArray(parsed.findings) && (typeof parsed.fps === 'number' || Array.isArray(parsed.passed))) {
-    const fps = Number(parsed.fps) > 0 ? Number(parsed.fps) : 0;
+  if (!hasHfDomain && Array.isArray(parsed.findings) && (typeof parsed.fps === 'number' || Array.isArray(parsed.passed))) {
+    if (('ok' in parsed && typeof parsed.ok !== 'boolean') ||
+        (parsed.fps != null && !numeric(parsed.fps)) ||
+        parsed.findings.some((f) => !nonBlank(f?.check) || !nonBlank(f.level) ||
+          (f.says != null && typeof f.says !== 'string') ||
+          (f.frames != null && (!Array.isArray(f.frames) || !f.frames.every(numeric))))) {
+      return invalidReport(reportPath, 'Malformed raea check report');
+    }
+    const fps = Number(parsed.fps);
     const summary = { error: 0, warn: 0, note: 0, passed: Array.isArray(parsed.passed) ? parsed.passed.length : 0 };
     const findings = parsed.findings.map((f) => {
       const code = mapSeverityToCode(f?.level);
@@ -127,7 +178,7 @@ export function loadExternalReport(reportPath) {
       else if (code === 'external.warn') summary.warn++;
       else summary.note++;
 
-      const at = Array.isArray(f?.frames) && f.frames.length > 0 && fps > 0 && Number.isFinite(Number(f.frames[0]))
+      const at = f.frames?.length && fps > 0
         ? Number((Number(f.frames[0]) / fps).toFixed(3))
         : null;
       const rule = String(f?.check || 'unknown');
@@ -148,6 +199,7 @@ export function loadExternalReport(reportPath) {
       };
     });
 
+    if (parsed.ok === false || errors.length) recordSourceFailure('raea', summary, findings, null, errors);
     return {
       ok: summary.error === 0,
       engine: 'raea',
@@ -158,26 +210,37 @@ export function loadExternalReport(reportPath) {
   }
 
   // 2. hyperframes check --json
-  const hasHfDomain = HYPERFRAMES_DOMAINS.some((d) => d in parsed);
   if (typeof parsed.ok === 'boolean' && hasHfDomain) {
     const summary = { error: 0, warn: 0, note: 0, passed: 0 };
     /** @type {Array<{ code: string, at: number|null, message: string, detail: any }>} */
     const findings = [];
 
-    for (const domain of HYPERFRAMES_DOMAINS) {
-      const sec = parsed[domain];
-      if (!sec || typeof sec !== 'object') continue;
-      if (sec.ok === true && !Array.isArray(sec.findings) && !Array.isArray(sec.issues) && !Array.isArray(sec.errors) && !Array.isArray(sec.warnings)) {
-        summary.passed++;
-        continue;
+    let failedDomain = null;
+    for (const domain of [...HYPERFRAMES_DOMAINS, 'root']) {
+      const root = domain === 'root';
+      if (!root && !(domain in parsed)) continue;
+      const sec = root ? parsed : parsed[domain];
+      // Top-level errors and ok describe the run itself, not another rule.
+      const fields = root ? ['findings', 'issues', 'warnings'] : ['findings', 'issues', 'errors', 'warnings'];
+      if (!sec || typeof sec !== 'object' || Array.isArray(sec) ||
+          (sec.ok === false && sec.message != null && typeof sec.message !== 'string') ||
+          ('ok' in sec ? typeof sec.ok !== 'boolean' : !fields.some((k) => k in sec)) ||
+          fields.some((k) => k in sec && (!Array.isArray(sec[k]) || !sec[k].every(validIssue)))) {
+        return invalidReport(reportPath, `Malformed HyperFrames ${domain} check`);
       }
+      if (!root && sec.ok === false) failedDomain ??= domain;
 
       const items = [];
-      if (Array.isArray(sec.findings)) items.push(...sec.findings.map((x) => ({ ...x })));
-      if (Array.isArray(sec.issues)) items.push(...sec.issues.map((x) => ({ ...x })));
-      if (Array.isArray(sec.errors)) items.push(...sec.errors.map((x) => (typeof x === 'string' ? { level: 'error', message: x } : { level: 'error', ...x })));
-      if (Array.isArray(sec.warnings)) items.push(...sec.warnings.map((x) => (typeof x === 'string' ? { level: 'warn', message: x } : { level: 'warn', ...x })));
+      for (const field of fields) {
+        for (const raw of sec[field] ?? []) {
+          const item = typeof raw === 'string' ? { message: raw } : raw;
+          if (field === 'errors') item.level = 'error';
+          if (field === 'warnings') item.level ??= item.severity ?? 'warn';
+          items.push(item);
+        }
+      }
 
+      if (root && items.length === 0) continue;
       if (items.length === 0 && sec.ok === false) {
         items.push({ level: 'error', rule: `${domain}.failed`, message: sec.message || `${domain} check failed` });
       } else if (items.length === 0 && sec.ok === true) {
@@ -191,7 +254,7 @@ export function loadExternalReport(reportPath) {
         else summary.note++;
 
         const rule = String(item.rule ?? item.code ?? item.check ?? `${domain}.issue`);
-        const msg = String(item.message ?? item.says ?? item.description ?? rule);
+        const msg = String(issueMessage(item) ?? rule);
         const at = Number.isFinite(Number(item.at ?? item.time)) ? Number(item.at ?? item.time) : null;
         findings.push({
           code,
@@ -208,6 +271,9 @@ export function loadExternalReport(reportPath) {
       }
     }
 
+    if (parsed.ok === false || failedDomain || errors.length) {
+      recordSourceFailure('hyperframes', summary, findings, failedDomain, errors);
+    }
     return {
       ok: summary.error === 0,
       engine: 'hyperframes',
@@ -235,8 +301,11 @@ export function checkRenderJsonTextLegibility(renderJsonPath, opts = {}) {
   const height = Number(doc?.height);
   const fps = Number(doc?.fps) || 30;
   const frames = Array.isArray(doc?.frames) ? doc.frames : [];
-  if (!(height > 0) || !frames.length) {
-    return { checked: false, reason: 'missing_height_or_frames', smallTexts: [], findings: [] };
+  if (!Number.isFinite(height) || height <= 0 || !frames.length ||
+      frames.some((frame) => !frame || typeof frame !== 'object' || Array.isArray(frame) ||
+        ('text' in frame && !Array.isArray(frame.text)))) {
+    const { findings } = invalidReport(renderJsonPath, 'Render JSON requires positive height and valid frames');
+    return { checked: false, reason: 'missing_height_or_frames', smallTexts: [], findings };
   }
   const minPx = height * minRatio;
   /** @type {Map<string, { text: string, sizePx: number, ratio: number, firstSec: number }>} */
@@ -258,7 +327,7 @@ export function checkRenderJsonTextLegibility(renderJsonPath, opts = {}) {
       }
     }
   }
-  const smallTexts = [...seen.values()];
+  const smallTexts = [...seen.values()].sort((a, b) => a.sizePx - b.sizePx);
   const findings = smallTexts.length
     ? [{
         code: 'layout.text_too_small',

@@ -109,6 +109,7 @@ export function spawnCommand(cmd, args = [], options = {}) {
 export function terminate(child) {
   if (!child?.pid) return;
   if (process.platform === 'win32') {
+    if (child.exitCode !== null || child.signalCode !== null) return;
     const killer = spawn('taskkill.exe', ['/pid', String(child.pid), '/t', '/f'], {
       windowsHide: true, stdio: 'ignore',
     });
@@ -116,7 +117,7 @@ export function terminate(child) {
     killer.on('exit', (code) => { if (code !== 0) { try { child.kill(); } catch {} } });
   } else {
     try { process.kill(-child.pid, 'SIGKILL'); }
-    catch (error) { if (error?.code !== 'ESRCH') { try { child.kill('SIGKILL'); } catch {} } }
+    catch { try { child.kill('SIGKILL'); } catch {} }
   }
 }
 
@@ -153,29 +154,88 @@ export function tryRun(argv, opts = {}) {
     maxBuffer: opts.maxBuffer ?? (1 << 28),
     ...(opts.timeout ? { timeout: opts.timeout, killSignal: 'SIGKILL' } : {}),
   });
+  const stdoutBuf = r.stdout ?? Buffer.alloc(0);
   return {
     status: r.status,
-    stdout: (r.stdout ?? Buffer.alloc(0)).toString('utf8'),
+    get stdout() { return stdoutBuf.toString('utf8'); },
     stderr: (r.stderr ?? Buffer.alloc(0)).toString('utf8'),
-    stdoutBuf: r.stdout ?? Buffer.alloc(0),
+    stdoutBuf,
     ...(r.error ? { spawnError: r.error.message } : {}),
   };
 }
 
 /**
- * Run an asynchronous command without throwing on ENOENT.
+ * Split raw video bytes into complete frames without buffering the entire stream.
+ * The consumer can retain earlier frames. Only split frames need a copy.
+ * Check pendingBytes() only at EOF. A short write can be continued by any later chunk.
+ * @param {number} size
+ * @param {(frame: Uint8Array) => void} consume
+ */
+export function createFrameReader(size, consume) {
+  if (!Number.isSafeInteger(size) || size <= 0) throw new RangeError('Invalid raw frame size');
+  let partial;
+  let filled = 0;
+  function write(/** @type {Uint8Array} */ chunk) {
+    let offset = 0;
+    while (offset < chunk.length) {
+      if (!filled && chunk.length - offset >= size) {
+        consume(chunk.subarray(offset, offset + size));
+        offset += size;
+        continue;
+      }
+      if (!filled) partial = Buffer.allocUnsafe(size);
+      const count = Math.min(size - filled, chunk.length - offset);
+      partial.set(chunk.subarray(offset, offset + count), filled);
+      offset += count;
+      filled += count;
+      if (filled === size) {
+        const frame = partial;
+        partial = undefined;
+        filled = 0;
+        consume(frame);
+      }
+    }
+  }
+  write.pendingBytes = () => filled;
+  return write;
+}
+
+/**
+ * Deliver adjacent decoded frames and the zero-based index of the current frame.
+ * @param {number} size
+ * @param {(prev: Uint8Array, cur: Uint8Array, index: number) => void} consume
+ */
+export function createFramePairReader(size, consume) {
+  let previous;
+  let frames = 0;
+  const write = createFrameReader(size, frame => {
+    const prev = previous;
+    const index = frames++;
+    previous = frame;
+    if (prev) consume(prev, frame, index);
+  });
+  return { write, get frames() { return frames; } };
+}
+
+/**
+ * Run an asynchronous command without throwing on ENOENT. When onStdout is
+ * provided, consume chunks in order and apply backpressure while awaiting it.
+ * Only retained output is capped.
  * @param {string[]} argv
- * @param {{ cwd?: string, input?: Buffer|string, maxBuffer?: number, timeout?: number }} [opts]
+ * @param {{ cwd?: string, input?: Buffer|string, maxBuffer?: number, timeout?: number, signal?: AbortSignal, onStdout?: (chunk: Buffer) => void | Promise<void> }} [opts]
  * @returns {Promise<{ status: number|null, stdout: string, stderr: string, stdoutBuf: Buffer, spawnError?: string }>}
  */
 export function tryRunAsync(argv, opts = {}) {
   return new Promise((resolve) => {
     const maxBuffer = opts.maxBuffer ?? (1 << 28);
+    const signal = opts.signal;
     let child;
     try {
+      if (signal?.aborted) throw new Error('ABORT_ERR');
       child = spawnCommand(argv[0], argv.slice(1), {
         cwd: opts.cwd,
         windowsHide: true,
+        detached: process.platform !== 'win32',
         stdio: ['pipe', 'pipe', 'pipe'],
       });
     } catch (err) {
@@ -195,59 +255,87 @@ export function tryRunAsync(argv, opts = {}) {
     let errLen = 0;
     let settled = false;
     let abortReason = null;
+    let awaitingStdout = Boolean(opts.onStdout);
+    /** @type {number|null|undefined} */
+    let closeCode;
 
-    const finish = (status, spawnError) => {
-      if (settled) return;
+    const finish = () => {
+      if (settled || closeCode === undefined || (awaitingStdout && !abortReason)) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
       const stdoutBuf = Buffer.concat(outChunks);
       const stderr = Buffer.concat(errChunks).toString('utf8');
       resolve({
-        status,
-        stdout: stdoutBuf.toString('utf8'),
+        status: abortReason ? null : closeCode,
+        get stdout() { return stdoutBuf.toString('utf8'); },
         stderr,
         stdoutBuf,
-        ...(spawnError ? { spawnError } : {}),
+        ...(abortReason ? { spawnError: abortReason } : {}),
       });
     };
 
-    const timer = opts.timeout
-      ? setTimeout(() => {
-          abortReason = 'ETIMEDOUT';
-          terminate(child);
-        }, opts.timeout)
-      : null;
+    const closePipes = () => {
+      child.stdin.destroy();
+      child.stdout.destroy();
+      child.stderr.destroy();
+    };
+    const abort = (reason) => {
+      if (abortReason || settled) return;
+      abortReason = reason;
+      if (closeCode !== undefined) return finish();
+      // Allow tree termination to run before closing pipes. Inherited handles
+      // must not keep 'close' pending once the direct child has exited.
+      if (!child.pid || child.exitCode !== null || child.signalCode !== null) closePipes();
+      else child.once('exit', closePipes);
+      terminate(child);
+    };
+    const onAbort = () => abort('ABORT_ERR');
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const timer = opts.timeout ? setTimeout(() => abort('ETIMEDOUT'), opts.timeout) : null;
 
-    child.stdout.on('data', (chunk) => {
-      outLen += chunk.length;
-      if (outLen > maxBuffer) {
-        if (!abortReason) {
-          abortReason = 'maxBuffer exceeded';
-          terminate(child);
+    child.stdout.on('error', err => abort(err.message));
+    child.stderr.on('error', err => abort(err.message));
+    if (opts.onStdout) {
+      // An iterator keeps even the last buffered writes ordered across child exit.
+      const consume = async () => {
+        for await (const chunk of child.stdout) {
+          if (abortReason) continue;
+          await opts.onStdout(chunk);
         }
-        return;
-      }
-      outChunks.push(chunk);
-    });
+      };
+      consume().then(() => {
+        awaitingStdout = false;
+        finish();
+      }, err => abort(err?.message || 'Failed to process stdout'));
+    } else {
+      child.stdout.on('data', (chunk) => {
+        if (abortReason || settled) return;
+        outLen += chunk.length;
+        if (outLen > maxBuffer) abort('maxBuffer exceeded (stdout)');
+        else outChunks.push(chunk);
+      });
+    }
 
     child.stderr.on('data', (chunk) => {
+      if (abortReason || settled) return;
       errLen += chunk.length;
-      if (errLen <= maxBuffer) {
-        errChunks.push(chunk);
-      }
+      if (errLen > maxBuffer) abort('maxBuffer exceeded (stderr)');
+      else errChunks.push(chunk);
     });
 
-    child.on('error', (err) => finish(null, err.message));
+    child.on('error', (err) => abort(err.message));
     child.on('close', (code) => {
-      if (abortReason) finish(null, abortReason);
-      else finish(code, undefined);
+      closeCode = code;
+      finish();
     });
 
-    if (opts.input !== undefined && opts.input !== null) {
-      child.stdin.end(opts.input);
-    } else {
-      child.stdin.end();
-    }
+    child.stdin.on('error', (err) => {
+      const { code } = /** @type {NodeJS.ErrnoException} */ (err);
+      if (!['EPIPE', 'ECONNRESET', 'EOF'].includes(code)) abort(err.message);
+    });
+    try { child.stdin.end(opts.input); }
+    catch (err) { abort(err.message); }
   });
 }
 
@@ -267,7 +355,7 @@ export function runSync(argv, opts = {}) {
 /**
  * Run an asynchronous command, throwing a descriptive error if spawning fails.
  * @param {string[]} argv
- * @param {{ cwd?: string, input?: Buffer|string, maxBuffer?: number, timeout?: number }} [opts]
+ * @param {Parameters<typeof tryRunAsync>[1]} [opts]
  */
 export async function runAsync(argv, opts = {}) {
   const r = await tryRunAsync(argv, opts);
@@ -275,6 +363,23 @@ export async function runAsync(argv, opts = {}) {
     throw new Error(`Failed to run ${argv[0]}: ${r.spawnError}`);
   }
   return r;
+}
+
+/**
+ * Compare file identities so alternate spellings and links cannot redirect
+ * a JSON export onto one of the source files.
+ * @param {string} output
+ * @param {string[]} inputs
+ */
+export function assertDistinctOutput(output, inputs) {
+  const dest = statSync(output, { bigint: true, throwIfNoEntry: false });
+  if (!dest) return;
+  for (const input of inputs) {
+    const src = statSync(input, { bigint: true });
+    if (dest.dev === src.dev && dest.ino === src.ino) {
+      throw new Error(`Output must differ from input file: ${input}`);
+    }
+  }
 }
 
 /**

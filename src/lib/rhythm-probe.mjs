@@ -1,5 +1,5 @@
 // @ts-check
-import { ffmpegArgv, runAsync, runSync } from './proc.mjs';
+import { createFramePairReader, ffmpegArgv, runAsync, runSync } from './proc.mjs';
 import { probeMediaInfo, probeMediaInfoAsync } from './media-scan.mjs';
 import { extractTimelineCuts } from './timeline-cuts.mjs';
 import { buildBeatMap, decodeMonoPcm, gridFromBeatMap, loadBeatMap, pcmFromF32le } from './beat-map.mjs';
@@ -9,6 +9,14 @@ export { pcmFromF32le };
 
 const SR = 8000;
 const HOP = 80; // 10ms per envelope frame
+
+function suppliedCuts(cuts, info) {
+  if (!Array.isArray(cuts)) return null;
+  // An audio tail can outlast the picture. Only count cuts inside the render.
+  const end = info.hasVideo ? info.videoDuration : info.duration;
+  const times = cuts.map(t => typeof t === 'string' && t.trim() ? Number(t) : t);
+  return [...new Set(times.filter(t => Number.isFinite(t) && t >= 0 && (!(end > 0) || t < end)))];
+}
 
 /**
  * Detect hard-cut timestamps from a 4fps frame-diff series.
@@ -260,20 +268,22 @@ export function scoreBeatAlignment(cuts, grid, toleranceMs = 35, fps = null) {
   };
 }
 
+const CUT_FRAME_BYTES = 240 * 135;
+
+function createHardCutAnalyzer(fps) {
+  const diff = [0];
+  const reader = createFramePairReader(CUT_FRAME_BYTES, (prev, cur) => {
+    let sum = 0;
+    for (let k = 0; k < CUT_FRAME_BYTES; k += 4) sum += Math.abs(cur[k] - prev[k]);
+    diff.push(sum / (CUT_FRAME_BYTES / 4));
+  });
+  return { write: reader.write, finish: () => detectHardCuts(diff, fps).map(c => c.t) };
+}
+
 function detectHardCutsFromGrayBuf(stdoutBuf, fps) {
-  const W = 240;
-  const H = 135;
-  const fs = W * H;
-  const n = Math.floor(stdoutBuf.length / fs);
-  const diff = new Array(n).fill(0);
-  for (let i = 1; i < n; i++) {
-    let s = 0;
-    const a = (i - 1) * fs;
-    const b = i * fs;
-    for (let k = 0; k < fs; k += 4) s += Math.abs(stdoutBuf[b + k] - stdoutBuf[a + k]);
-    diff[i] = s / (fs / 4);
-  }
-  return detectHardCuts(diff, fps).map((c) => c.t);
+  const analyzer = createHardCutAnalyzer(fps);
+  analyzer.write(stdoutBuf);
+  return analyzer.finish();
 }
 
 function finalizeRhythmResult(cuts, cutsSource, audioBuf, opts) {
@@ -353,11 +363,11 @@ function finalizeRhythmResult(cuts, cutsSource, audioBuf, opts) {
  */
 export function runRhythmProbe(mediaPath, opts = {}) {
   const info = probeMediaInfo(mediaPath);
-  let cuts = Array.isArray(opts.cuts) ? opts.cuts.map(Number).filter((x) => Number.isFinite(x) && x >= 0) : null;
+  let cuts = suppliedCuts(opts.cuts, info);
   let cutsSource = 'user_supplied';
   if (!cuts && opts.timelinePath) {
     const tl = extractTimelineCuts(opts.timelinePath, { fps: info.fps || 30 });
-    cuts = tl.cuts;
+    cuts = suppliedCuts(tl.cuts, info);
     cutsSource = `timeline:${tl.kind}`;
   }
   let audioBuf = null;
@@ -380,7 +390,7 @@ export function runRhythmProbe(mediaPath, opts = {}) {
           ...ffmpegArgv(), '-v', 'error', '-i', mediaPath,
           '-vf', `fps=${fbFps},scale=240:135`, '-f', 'rawvideo', '-pix_fmt', 'gray', '-',
         ]);
-        if (fb.status !== 0) {
+        if (fb.status !== 0 || fb.stdoutBuf.length % CUT_FRAME_BYTES) {
           return { status: 'INSUFFICIENT_DATA', reason: 'Failed to decode video for cut detection', findings: [] };
         }
         cuts = detectHardCutsFromGrayBuf(fb.stdoutBuf, fbFps);
@@ -412,7 +422,7 @@ export function runRhythmProbe(mediaPath, opts = {}) {
         ...ffmpegArgv(), '-v', 'error', '-i', mediaPath,
         '-vf', `fps=${fbFps},scale=240:135`, '-f', 'rawvideo', '-pix_fmt', 'gray', '-',
       ]);
-      if (fb.status !== 0) {
+      if (fb.status !== 0 || fb.stdoutBuf.length % CUT_FRAME_BYTES) {
         return { status: 'INSUFFICIENT_DATA', reason: 'Failed to decode video for cut detection', findings: [] };
       }
       cuts = detectHardCutsFromGrayBuf(fb.stdoutBuf, fbFps);
@@ -489,11 +499,11 @@ export async function runRhythmProbeAsync(mediaPath, opts = {}) {
   const wantCuts = eventsMode === 'cuts' || eventsMode === 'both';
   const wantAccents = (eventsMode === 'accents' || eventsMode === 'both') && info.hasVideo;
 
-  let cuts = Array.isArray(opts.cuts) ? opts.cuts.map(Number).filter((x) => Number.isFinite(x) && x >= 0) : null;
+  let cuts = suppliedCuts(opts.cuts, info);
   let cutsSource = 'user_supplied';
   if (wantCuts && !cuts && opts.timelinePath) {
     const tl = extractTimelineCuts(opts.timelinePath, { fps: info.fps || 30 });
-    cuts = tl.cuts;
+    cuts = suppliedCuts(tl.cuts, info);
     cutsSource = `timeline:${tl.kind}`;
   }
 
@@ -504,50 +514,31 @@ export async function runRhythmProbeAsync(mediaPath, opts = {}) {
     if (!info.hasVideo) {
       return { status: 'INSUFFICIENT_DATA', reason: 'No cuts provided and input has no video stream for cut detection', findings: [] };
     }
-    if (needMediaAudio && info.hasAudio) {
-      const r = await runAsync([
-        ...ffmpegArgv(), '-hide_banner', '-nostats', '-v', 'info', '-i', mediaPath,
+    const withAudio = needMediaAudio && info.hasAudio;
+    const r = await runAsync([
+      ...ffmpegArgv(), '-hide_banner', '-nostats', '-v', 'info', '-i', mediaPath,
+      ...(withAudio ? [
         '-filter_complex', '[0:v:0]scale=160:90,scdet=t=10[vout]',
         '-map', '[vout]', '-f', 'null', '-',
         '-map', '0:a:0', '-ac', '1', '-ar', String(SR), '-f', 'f32le', 'pipe:1',
-      ], { maxBuffer: 1 << 28 });
-
-      if (r.status === 0 && !/No such filter/i.test(r.stderr)) {
-        cuts = parseScdetCuts(r.stderr).map((c) => c.t);
-        cutsSource = 'auto_detected_scdet';
-        audioBuf = r.stdoutBuf;
-      } else {
-        const fbFps = Math.min(30, Math.max(12, Math.round(info.fps || 24)));
-        const fb = await runAsync([
-          ...ffmpegArgv(), '-v', 'error', '-i', mediaPath,
-          '-vf', `fps=${fbFps},scale=240:135`, '-f', 'rawvideo', '-pix_fmt', 'gray', '-',
-        ]);
-        if (fb.status !== 0) {
-          return { status: 'INSUFFICIENT_DATA', reason: 'Failed to decode video for cut detection', findings: [] };
-        }
-        cuts = detectHardCutsFromGrayBuf(fb.stdoutBuf, fbFps);
-        cutsSource = 'auto_detected_hard_cuts';
-      }
+      ] : ['-vf', 'scale=160:90,scdet=t=10', '-f', 'null', '-']),
+    ]);
+    if (r.status === 0 && !/No such filter/i.test(r.stderr)) {
+      cuts = parseScdetCuts(r.stderr).map((c) => c.t);
+      cutsSource = 'auto_detected_scdet';
+      if (withAudio) audioBuf = r.stdoutBuf;
     } else {
-      const r = await runAsync([
-        ...ffmpegArgv(), '-hide_banner', '-nostats', '-v', 'info', '-i', mediaPath,
-        '-vf', 'scale=160:90,scdet=t=10', '-f', 'null', '-',
-      ]);
-      if (r.status === 0 && !/No such filter/i.test(r.stderr)) {
-        cuts = parseScdetCuts(r.stderr).map((c) => c.t);
-        cutsSource = 'auto_detected_scdet';
-      } else {
-        const fbFps = Math.min(30, Math.max(12, Math.round(info.fps || 24)));
-        const fb = await runAsync([
-          ...ffmpegArgv(), '-v', 'error', '-i', mediaPath,
-          '-vf', `fps=${fbFps},scale=240:135`, '-f', 'rawvideo', '-pix_fmt', 'gray', '-',
-        ]);
-        if (fb.status !== 0) {
-          return { status: 'INSUFFICIENT_DATA', reason: 'Failed to decode video for cut detection', findings: [] };
-        }
-        cuts = detectHardCutsFromGrayBuf(fb.stdoutBuf, fbFps);
-        cutsSource = 'auto_detected_hard_cuts';
+      const fbFps = Math.min(30, Math.max(12, Math.round(info.fps || 24)));
+      const analyzer = createHardCutAnalyzer(fbFps);
+      const fb = await runAsync([
+        ...ffmpegArgv(), '-v', 'error', '-i', mediaPath,
+        '-vf', `fps=${fbFps},scale=240:135`, '-f', 'rawvideo', '-pix_fmt', 'gray', '-',
+      ], { onStdout: analyzer.write });
+      if (fb.status !== 0 || analyzer.write.pendingBytes()) {
+        return { status: 'INSUFFICIENT_DATA', reason: 'Failed to decode video for cut detection', findings: [] };
       }
+      cuts = analyzer.finish();
+      cutsSource = 'auto_detected_hard_cuts';
     }
   }
 
@@ -623,6 +614,9 @@ export async function runRhythmProbeAsync(mediaPath, opts = {}) {
   let accentScan = null;
   if (wantAccents) {
     accentScan = await extractVisualAccentsAsync(mediaPath, { info });
+    if (accentScan.error) {
+      return { status: 'INSUFFICIENT_DATA', reason: accentScan.error, findings: [] };
+    }
   }
 
   const cutList = wantCuts && Array.isArray(cuts) ? cuts : [];
@@ -648,7 +642,7 @@ export async function runRhythmProbeAsync(mediaPath, opts = {}) {
       findings: [],
     };
   }
-  if (eventsMode === 'both' && !hasEnoughCuts && !hasEnoughAccents) {
+  if (!hasEnoughCuts && !hasEnoughAccents) {
     return {
       status: 'INSUFFICIENT_DATA',
       reason: `Need >= 2 cuts or visual accents to evaluate beat alignment (cuts=${cutList.length}, accents=${accentList.length})`,

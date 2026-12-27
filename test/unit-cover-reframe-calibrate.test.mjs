@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { analyzeCoverBuffer } from '../src/lib/cover-probe.mjs';
 import { analyzeVerticalReframe, REFRAME_H, REFRAME_W } from '../src/lib/reframe-probe.mjs';
-import { correlateRetentionWithAttention, parseRetentionCurve } from '../src/lib/calibrate.mjs';
+import { CALIBRATION_PROTOCOL, correlateRetentionWithAttention, loadCalibration, parseRetentionCurve } from '../src/lib/calibrate.mjs';
 import { checkRenderJsonTextLegibility } from '../src/lib/external-reports.mjs';
 import { analyzeSafeZones, FRAME_H, FRAME_W, PLATFORM_SAFE_ZONES } from '../src/lib/motion-probes.mjs';
 
@@ -97,6 +97,25 @@ export async function run() {
   assert.equal(parsed.length, 7);
   assert.equal(parsed[0].retention, 100);
   assert.equal(parsed[2].retention, 70);
+  for (const input of [
+    '0,\n2,55%',
+    ',95%\n2,55%',
+    JSON.stringify([{ sec: 0 }, { sec: 2, retention: 55 }]),
+    JSON.stringify([{ sec: 0, retention: null }, { sec: 2, retention: 55 }]),
+  ]) assert.throws(() => parseRetentionCurve(input, 3), /valid retention points/);
+  assert.deepEqual(parseRetentionCurve('0,1%\n2,0.4%', 3).map(p => p.retention), [1, 0.7, 0.4]);
+  assert.deepEqual(parseRetentionCurve('0,1\n2,0.4', 3).map(p => p.retention), [100, 70, 40]);
+  assert.deepEqual(parseRetentionCurve('0,1\n2,0.4\n9,80%', 3).map(p => p.retention), [100, 70, 40]);
+  assert.deepEqual(parseRetentionCurve('0,1e0\n2,0.4', 3).map(p => p.retention), [100, 70, 40]);
+  assert.deepEqual(parseRetentionCurve(JSON.stringify([
+    { percent: '0%', retention: '1%' }, { percent: '100%', retention: '0%' },
+  ]), 4).map(p => p.retention), [1, 0.75, 0.5, 0.25, 0]);
+  for (const bad of ['0,100\n0,40', '9,70\n10,20', '0,100\n4,-10', '0,100\n1,\n4,40',
+    '0,-1e-2\n2,92\n4,40', '0,NaN\n2,92\n4,40', 'second,retention\n0,100\n3,92\n100%,40',
+    JSON.stringify([{ sec: 0, retention: 100 }, { sec: 3, retention: 92 }, { percent: 100, retention: 40 }]),
+    JSON.stringify([{ sec: 0, retention: 100 }, { sec: 1, retention: -0.3 }])]) {
+    assert.throws(() => parseRetentionCurve(bad, 4), /retention/i, bad);
+  }
 
   const mockAttn = [
     { sec: 0, attention: 80, motion: 80, novelty: 70, audio: 75, speech: 0, luma: 100 },
@@ -111,6 +130,12 @@ export async function run() {
   assert.ok(corr.dropCorrelations.attention < -0.5, `Expected strong negative correlation between attention and drop, got ${corr.dropCorrelations.attention}`);
   assert.equal(corr.topRealDrops[0].sec, 1);
   assert.ok(corr.recommendedThresholds.maxPayoffSec <= 1.0);
+  const last = correlateRetentionWithAttention(parseRetentionCurve('0,100\n3,92\n4,40', 4), mockAttn.slice(0, 4));
+  assert.equal(last.retentionAt3s, 92);
+  assert.equal(last.retentionEnd, 40);
+  assert.equal(last.topRealDrops[0].sec, 3);
+  assert.equal(last.topRealDrops[0].dropPct, 52);
+  assert.equal(last.secondsAligned, 4);
 
   // 5. Safe-zone text-cluster upgrade: single straight taskbar line must NOT trigger intrusion, CN presets exist
   assert.ok(PLATFORM_SAFE_ZONES.douyin && PLATFORM_SAFE_ZONES.xiaohongshu && PLATFORM_SAFE_ZONES.channels);
@@ -142,6 +167,19 @@ export async function run() {
     assert.equal(leg.checked, true);
     assert.equal(leg.smallTexts.length, 1);
     assert.ok(leg.findings.some((f) => f.code === 'layout.text_too_small'));
+
+    const file = path.join(dir, 'calibration.json');
+    assert.equal(loadCalibration(file), null);
+    for (const doc of [
+      'not JSON', '{}', '{"protocol":"something-else","thresholds":{"maxPayoffSec":1}}',
+      ...[{}, [], { maxPayoffSec: 'bogus' }, { maxValleySec: null }, { maxDeadTailSec: -1 },
+        { valleyAttentionThr: 101 }].map(thresholds => JSON.stringify({ protocol: CALIBRATION_PROTOCOL, thresholds })),
+    ]) {
+      writeFileSync(file, doc);
+      assert.throws(() => loadCalibration(file), /calibration/i);
+    }
+    writeFileSync(file, JSON.stringify({ protocol: CALIBRATION_PROTOCOL, thresholds: { maxPayoffSec: 1.1 } }));
+    assert.equal(loadCalibration(file).thresholds.maxPayoffSec, 1.1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

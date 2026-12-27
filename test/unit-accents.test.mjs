@@ -5,6 +5,7 @@ import {
   ACCENT_W,
   checkDropHit,
   computeDownbeatRatio,
+  createAccentAnalyzer,
   detectVisualAccents,
   scoreAccentAlignment,
 } from '../src/lib/accent-probe.mjs';
@@ -28,6 +29,13 @@ function makeFlashGrayBuf(totalFrames, flashes) {
 }
 
 export async function run() {
+  const flashes = makeFlashGrayBuf(72, [{ frame: 13 }, { frame: 58 }]);
+  const streamed = createAccentAnalyzer(24);
+  for (let i = 0; i < flashes.length; i += 16381) streamed.write(flashes.subarray(i, i + 16381));
+  const result = streamed.finish();
+  assert.deepEqual(result.accents.map(a => a.frame), [13, 58]);
+  assert.deepEqual(result, detectVisualAccents(flashes, 24));
+
   const fps = 30;
   const grid = { bpm: 120, period: 0.5, phase: 0.0 }; // beats at 0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0s
 

@@ -1,6 +1,6 @@
 // @ts-check
 import { readFileSync } from 'node:fs';
-import { atomicWriteJson, ffmpegArgv, runAsync } from './proc.mjs';
+import { assertDistinctOutput, atomicWriteJson, ffmpegArgv, runAsync } from './proc.mjs';
 import { probeMediaInfoAsync } from './media-scan.mjs';
 
 /**
@@ -323,12 +323,20 @@ export function buildBeatMap(samples, opts = {}) {
   }
 
   // Beats per section, downbeat per section, global bar numbering.
-  const lowFluxMax = Math.max(1e-9, ...lowFlux);
+  let lowFluxMax = 1e-9;
+  let lowMax = 1e-9;
+  let fullMax = 1e-9;
   /** @type {Array<{ i: number, t: number, frame: number, bar: number, beatInBar: number, strength: number, section: number }>} */
   const beats = [];
   let barCounter = 0;
   let oseSum = 0;
-  for (const v of ose) oseSum += v;
+  // Avoid passing one argument per 10 ms sample to Math.max on long tracks.
+  for (let i = 0; i < ose.length; i++) {
+    oseSum += ose[i];
+    lowFluxMax = Math.max(lowFluxMax, lowFlux[i]);
+    lowMax = Math.max(lowMax, low[i]);
+    fullMax = Math.max(fullMax, full[i]);
+  }
   const oseMean = oseSum / Math.max(1, ose.length);
   let beatOse = 0;
   let downbeatOffset = 0;
@@ -364,8 +372,6 @@ export function buildBeatMap(samples, opts = {}) {
   if (beatSalience < MIN_SALIENCE) warnings.push('weak_grid');
 
   // Bars and energy (mix of low-band and full-band RMS).
-  const lowMax = Math.max(1e-9, ...low);
-  const fullMax = Math.max(1e-9, ...full);
   const energyAt = (a, b) => {
     const i0 = Math.max(0, Math.floor(a * OSE_RATE));
     const i1 = Math.min(full.length, Math.ceil(b * OSE_RATE));
@@ -433,6 +439,7 @@ export function buildBeatMap(samples, opts = {}) {
  * @param {{ fps?: number, beatsPerBar?: number, phraseBars?: number, bpm?: number, outputPath?: string }} [opts]
  */
 export async function runBeatMapAsync(mediaPath, opts = {}) {
+  if (opts.outputPath) assertDistinctOutput(opts.outputPath, [mediaPath]);
   const { samples, duration } = await decodeMonoPcm(mediaPath);
   const map = buildBeatMap(samples, { ...opts, duration, source: mediaPath });
   if (map.status === 'OK' && opts.outputPath) {
@@ -451,9 +458,23 @@ export function loadBeatMap(filePath) {
   if (!doc || doc.protocol !== BEATS_PROTOCOL) {
     throw new Error(`Not a ${BEATS_PROTOCOL} beats file: ${filePath}`);
   }
-  if (!(doc.period > 0) || !Number.isFinite(doc.phase) || !Array.isArray(doc.beats)) {
-    throw new Error(`Beats file is missing period/phase/beats: ${filePath}`);
+  const invalid = (field) => { throw new Error(`Invalid beats file (${field}): ${filePath}`); };
+  const validTime = (t) => Number.isFinite(t) && t >= 0;
+  if (doc.status !== undefined && doc.status !== 'OK') invalid('status');
+  // The exporter rounds the period to five decimal places.
+  if (!Number.isFinite(doc.bpm) || doc.bpm <= 0 || !Number.isFinite(doc.period) || doc.period <= 0 ||
+      Math.abs(doc.period - 60 / doc.bpm) > 0.000005 + Number.EPSILON || !validTime(doc.phase)) {
+    invalid('bpm/period/phase');
   }
+  if (!Array.isArray(doc.beats) || !doc.beats.length || doc.beats.some((beat, i) =>
+    !validTime(beat?.t) || (i > 0 && beat.t < doc.beats[i - 1].t))) invalid('beats');
+  // Older maps may omit bars. Never coerce a malformed downbeat to a time.
+  if (doc.bars !== undefined && (!Array.isArray(doc.bars) || doc.bars.some((bar, i) =>
+    !validTime(bar?.t) || (i > 0 && bar.t <= doc.bars[i - 1].t)))) invalid('bars');
+  if (doc.sections != null && (!Array.isArray(doc.sections) || doc.sections.some((section, i) =>
+    !validTime(section?.from) || !validTime(section.to) || section.to <= section.from ||
+    !validTime(section.phase) || (i > 0 && section.from < doc.sections[i - 1].to)))) invalid('sections');
+  if (doc.drop != null && !validTime(doc.drop.t)) invalid('drop');
   return doc;
 }
 

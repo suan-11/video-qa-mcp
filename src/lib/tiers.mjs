@@ -22,6 +22,7 @@ export const TIER_ORDER = ['floor', 'reflex', 'finish'];
  */
 export const FINDING_CODES = {
   // Floor
+  'facts.missing_target': { tier: 'floor', summary: 'Requested fact-check target is missing' },
   'decode.corrupt': { tier: 'floor', summary: 'Corrupt stream or ffmpeg decode failure' },
   'media.no_video': { tier: 'floor', summary: 'Input file contains no video stream' },
   'spec.size_mismatch': { tier: 'floor', summary: 'Actual video dimensions differ from expected size' },
@@ -31,7 +32,9 @@ export const FINDING_CODES = {
   'spec.invalid_expectation': { tier: 'floor', summary: 'Invalid expectation parameter format' },
   'waiver.invalid': { tier: 'floor', summary: 'Waiver entry is malformed or cites an unknown judge' },
   'captions.invalid_timing': { tier: 'floor', summary: 'Subtitle cue has invalid time range or out-of-order timestamps' },
+  'captions.empty': { tier: 'floor', summary: 'Requested captions contain no readable subtitle text' },
   'external.invalid_report': { tier: 'floor', summary: 'External QA report is missing, malformed, or unrecognized' },
+  'external.report_failed': { tier: 'floor', summary: 'External QA run explicitly reported failure' },
 
   // Reflex
   'black.mid_film': { tier: 'reflex', summary: 'Mid-video black flash or blank segment detected' },
@@ -104,15 +107,17 @@ export function tierOf(code) {
  * @param {Finding[]} findings
  * @param {Set<string>} [activeWaivedJudges]
  * @param {Map<string, Set<string>> | null} [activeRuleWaivers]
+ * @param {(finding: Finding) => { activeJudges: Set<string>, activeRuleWaivers: Map<string, Set<string>> }} [scopedWaivers]
  */
-export function applyWaiversAndSummarize(findings, activeWaivedJudges = new Set(), activeRuleWaivers = null) {
+export function applyWaiversAndSummarize(findings, activeWaivedJudges = new Set(), activeRuleWaivers = null, scopedWaivers) {
   const normalized = findings.map((f) => {
     const tier = f.tier || tierOf(f.code);
     const rule = f.detail?.rule ? String(f.detail.rule) : '';
+    const scoped = tier === 'reflex' ? scopedWaivers?.(f) : undefined;
     const waived = tier === 'reflex' && (
       f.sourceWaived === true ||
-      activeWaivedJudges.has(f.code) ||
-      Boolean(rule && activeRuleWaivers?.get(f.code)?.has(rule))
+      (scoped?.activeJudges ?? activeWaivedJudges).has(f.code) ||
+      Boolean(rule && (scoped?.activeRuleWaivers ?? activeRuleWaivers)?.get(f.code)?.has(rule))
     );
     return { ...f, tier, waived };
   });
@@ -146,4 +151,9 @@ export function isGatePassing(tiers, strict = false) {
   if (tiers.floor.active > 0) return false;
   if (strict && tiers.reflex.active > 0) return false;
   return true;
+}
+
+export function probePassed(status, tiers, strict) {
+  if (status === 'INSUFFICIENT_DATA') return !strict && tiers.floor.active === 0;
+  return status === 'OK' && isGatePassing(tiers, strict);
 }

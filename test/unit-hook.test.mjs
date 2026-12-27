@@ -1,6 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { analyzeHookBuffers, HOOK_H, HOOK_W } from '../src/lib/hook-probe.mjs';
+import { analyzeHookBuffers, computeCoarseMotionStats, HOOK_H, HOOK_W } from '../src/lib/hook-probe.mjs';
 
 const FPS = 30;
 const FRAME_BYTES = HOOK_W * HOOK_H * 3;
@@ -27,6 +27,10 @@ function drawRect(buf, frameIdx, x0, y0, x1, y1, r, g, b) {
 }
 
 export async function run() {
+  assert.deepEqual(computeCoarseMotionStats(Buffer.from([0, 0, 2, 4, 12, 14, 99]), 2, 1),
+    { frames: 3, mean: 6.5, p50: 10, p75: 10, p90: 10 });
+  assert.equal(computeCoarseMotionStats(Buffer.alloc(0)).frames, 0);
+  assert.equal(computeCoarseMotionStats(Buffer.alloc(2), 2, 1).frames, 1);
   const totalFrames = 96; // 3.2s @ 30fps
 
   // 1. Dark centered text card for 2.0s + black flash at 2.1-2.5s -> triggers text_card, late_payoff, black_flash, dim_open

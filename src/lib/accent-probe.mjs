@@ -1,5 +1,5 @@
 // @ts-check
-import { ffmpegArgv, runAsync } from './proc.mjs';
+import { createFrameReader, ffmpegArgv, runAsync } from './proc.mjs';
 import { probeMediaInfoAsync } from './media-scan.mjs';
 
 export const ACCENT_W = 160;
@@ -48,38 +48,47 @@ function medianOf(arr) {
  * @param {{ w?: number, h?: number, absMin?: number, spikeRatio?: number, minGapSec?: number, windowSec?: number }} [opts]
  */
 export function detectVisualAccents(grayBuf, fps, opts = {}) {
+  const analyzer = createAccentAnalyzer(fps, opts);
+  analyzer.write(grayBuf);
+  return analyzer.finish();
+}
+
+/** @param {number} fps @param {Parameters<typeof detectVisualAccents>[2]} [opts] */
+export function createAccentAnalyzer(fps, opts = {}) {
   const w = opts.w ?? ACCENT_W;
   const h = opts.h ?? ACCENT_H;
+  const frameSize = w * h;
+  const frameDiff = [];
+  const lumaJump = [];
+  const signal = [];
+  let previous;
+  let previousMean = 0;
+  const write = createFrameReader(frameSize, frame => {
+    let sum = 0;
+    let dsum = 0;
+    for (let p = 0; p < frameSize; p++) sum += frame[p];
+    if (previous) {
+      for (let p = 0; p < frameSize; p++) dsum += Math.abs(frame[p] - previous[p]);
+    }
+    const mean = sum / frameSize;
+    const jump = previous ? Math.abs(mean - previousMean) : 0;
+    frameDiff.push(dsum / frameSize);
+    lumaJump.push(jump);
+    signal.push(dsum / frameSize + 1.5 * jump);
+    previous = frame;
+    previousMean = mean;
+  });
+  return { write, finish: () => summarizeAccents(signal, frameDiff, lumaJump, fps, opts) };
+}
+
+function summarizeAccents(signal, frameDiff, lumaJump, fps, opts) {
+  const n = signal.length;
+  if (n < 3) return { accents: [], frameCount: n, fps };
   const absMin = opts.absMin ?? 4.0;
   const spikeRatio = opts.spikeRatio ?? 3.0;
   const minGapFrames = Math.max(1, Math.round((opts.minGapSec ?? 0.15) * fps));
   const halfWin = Math.max(2, Math.round((opts.windowSec ?? 0.5) * fps));
   const backtrackMax = Math.max(1, Math.round(0.12 * fps));
-  const frameSize = w * h;
-  const n = Math.floor(grayBuf.length / frameSize);
-  if (n < 3) {
-    return { accents: [], frameCount: n, fps };
-  }
-
-  const meanLuma = new Float64Array(n);
-  const frameDiff = new Float64Array(n);
-  const lumaJump = new Float64Array(n);
-  const signal = new Float64Array(n);
-
-  for (let i = 0; i < n; i++) {
-    const base = i * frameSize;
-    let sum = 0;
-    for (let p = 0; p < frameSize; p++) sum += grayBuf[base + p];
-    meanLuma[i] = sum / frameSize;
-    if (i > 0) {
-      const prev = (i - 1) * frameSize;
-      let dsum = 0;
-      for (let p = 0; p < frameSize; p++) dsum += Math.abs(grayBuf[base + p] - grayBuf[prev + p]);
-      frameDiff[i] = dsum / frameSize;
-      lumaJump[i] = Math.abs(meanLuma[i] - meanLuma[i - 1]);
-      signal[i] = frameDiff[i] + 1.5 * lumaJump[i];
-    }
-  }
 
   // Sliding local median baseline (+-0.5s)
   const localMed = new Float64Array(n);
@@ -275,13 +284,16 @@ export async function extractVisualAccentsAsync(videoPath, opts = {}) {
   const info = opts.info ?? await probeMediaInfoAsync(videoPath);
   if (!info.hasVideo) return { accents: [], frameCount: 0, fps: 0, skipped: 'no_video' };
   const fps = Math.min(60, Math.max(12, Math.round(info.fps || 30)));
+  const analyzer = createAccentAnalyzer(fps, opts);
   const r = await runAsync([
     ...ffmpegArgv(), '-v', 'error', '-i', videoPath,
     '-map', '0:v:0', '-vf', `fps=${fps},scale=${ACCENT_W}:${ACCENT_H},format=gray`,
     '-f', 'rawvideo', 'pipe:1',
-  ], { maxBuffer: 1 << 29 });
-  if (r.status !== 0) {
-    return { accents: [], frameCount: 0, fps, error: (r.stderr || '').trim().split(/\r?\n/).slice(-2).join('; ') };
+  ], { onStdout: analyzer.write });
+  if (r.status !== 0 || analyzer.write.pendingBytes()) {
+    const error = r.status === 0 ? 'Incomplete video frame in accent probe'
+      : (r.stderr || '').trim().split(/\r?\n/).slice(-2).join('; ') || 'Failed to decode visual accents';
+    return { accents: [], frameCount: 0, fps, error };
   }
-  return detectVisualAccents(r.stdoutBuf, fps, opts);
+  return analyzer.finish();
 }

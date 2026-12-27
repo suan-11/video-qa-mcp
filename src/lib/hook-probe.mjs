@@ -1,5 +1,5 @@
 // @ts-check
-import { ffmpegArgv, runAsync } from './proc.mjs';
+import { createFramePairReader, ffmpegArgv, runAsync } from './proc.mjs';
 import { parseDetectIntervals, probeMediaInfoAsync } from './media-scan.mjs';
 import { pcmFromF32le } from './beat-map.mjs';
 
@@ -32,18 +32,24 @@ function percentile(arr, q) {
  * @param {number} [h]
  */
 export function computeCoarseMotionStats(coarseGray, w = HOOK_W, h = HOOK_H) {
-  const frameSize = w * h;
-  const n = Math.floor(coarseGray.length / frameSize);
-  if (n < 2) return { frames: n, p50: 0, p75: 0, p90: 0, mean: 0 };
+  const analyzer = createCoarseMotionAnalyzer(w * h);
+  analyzer.write(coarseGray);
+  return analyzer.finish();
+}
+
+function createCoarseMotionAnalyzer(frameSize) {
   /** @type {number[]} */
   const diffs = [];
-  for (let i = 1; i < n; i++) {
-    const a = (i - 1) * frameSize;
-    const b = i * frameSize;
+  const reader = createFramePairReader(frameSize, (prev, cur) => {
     let sum = 0;
-    for (let p = 0; p < frameSize; p++) sum += Math.abs(coarseGray[b + p] - coarseGray[a + p]);
+    for (let p = 0; p < frameSize; p++) sum += Math.abs(cur[p] - prev[p]);
     diffs.push(sum / frameSize);
-  }
+  });
+  return { write: reader.write, finish: () => summarizeCoarseMotion(reader.frames, diffs) };
+}
+
+function summarizeCoarseMotion(n, diffs) {
+  if (n < 2) return { frames: n, p50: 0, p75: 0, p90: 0, mean: 0 };
   const mean = diffs.reduce((acc, v) => acc + v, 0) / diffs.length;
   return {
     frames: n,
@@ -458,16 +464,17 @@ export async function runHookProbeAsync(videoPath, opts = {}) {
     ...ffmpegArgv(), '-hide_banner', '-nostats', '-v', 'info',
     '-t', String(scanDur), '-i', videoPath,
     '-map', '0:v:0',
-    '-vf', `blackdetect=d=0.08:pix_th=0.10,freezedetect=n=-50dB:d=0.4,fps=${openingFps},scale=${HOOK_W}:${HOOK_H},format=rgb24`,
+    '-vf', `blackdetect=d=0.08:pix_th=0.10,freezedetect=n=-50dB:d=0.4,fps=${openingFps}:eof_action=pass,scale=${HOOK_W}:${HOOK_H},format=rgb24`,
     '-f', 'rawvideo', 'pipe:1',
   ], { maxBuffer: 1 << 28 });
 
+  const coarse = createCoarseMotionAnalyzer(HOOK_W * HOOK_H);
   const coarsePromise = runAsync([
     ...ffmpegArgv(), '-v', 'error', '-i', videoPath,
     '-map', '0:v:0',
     '-vf', `fps=${HOOK_COARSE_FPS},scale=${HOOK_W}:${HOOK_H},format=gray`,
     '-f', 'rawvideo', 'pipe:1',
-  ], { maxBuffer: 1 << 28 });
+  ], { onStdout: coarse.write });
 
   const audioPromise = info.hasAudio
     ? runAsync([
@@ -477,19 +484,20 @@ export async function runHookProbeAsync(videoPath, opts = {}) {
     : Promise.resolve(null);
 
   const [openingRes, coarseRes, audioRes] = await Promise.all([openingPromise, coarsePromise, audioPromise]);
-  if (openingRes.status !== 0 || !openingRes.stdoutBuf.length) {
+  const incomplete = openingRes.stdoutBuf.length % (HOOK_W * HOOK_H * 3) !== 0
+    || (coarseRes.status === 0 && coarse.write.pendingBytes() > 0);
+  if (incomplete || openingRes.status !== 0 || !openingRes.stdoutBuf.length) {
     const tail = (openingRes.stderr || '').trim().split(/\r?\n/).filter(Boolean).slice(-2).join('; ');
     return {
       status: 'ERROR',
       file: videoPath,
       metrics: null,
-      findings: [{ code: 'decode.corrupt', at: null, message: `Failed to decode opening frames: ${tail || 'empty stream'}` }],
+      findings: [{ code: 'decode.corrupt', at: null, message: incomplete
+        ? 'Incomplete video frame in hook probe' : `Failed to decode opening frames: ${tail || 'empty stream'}` }],
     };
   }
 
-  const coarseStats = coarseRes.status === 0 && coarseRes.stdoutBuf.length
-    ? computeCoarseMotionStats(coarseRes.stdoutBuf, HOOK_W, HOOK_H)
-    : null;
+  const coarseStats = coarseRes.status === 0 ? coarse.finish() : null;
   const audioSamples = audioRes && audioRes.status === 0 && audioRes.stdoutBuf.length
     ? pcmFromF32le(audioRes.stdoutBuf)
     : null;

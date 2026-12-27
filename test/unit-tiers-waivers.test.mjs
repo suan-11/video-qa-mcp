@@ -1,10 +1,10 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { applyWaiversAndSummarize, isGatePassing } from '../src/lib/tiers.mjs';
-import { addWaiverEntry, auditWaivers, loadAndAuditWaivers, validateWaiver } from '../src/lib/waivers.mjs';
+import { activeWaiversForTarget, addWaiverEntry, auditWaivers, loadAndAuditWaivers, validateWaiver } from '../src/lib/waivers.mjs';
 
 export async function run() {
   // 1. Floor cannot be waived
@@ -75,6 +75,76 @@ export async function run() {
     const outroLoaded = loadAndAuditWaivers(scopedFile, [path.join(tmp, 'outro.mp4')]);
     assert.equal(introLoaded.audit.activeJudges.has('density.static_span'), true);
     assert.equal(outroLoaded.audit.activeJudges.has('density.static_span'), false);
+    assert.equal(loadAndAuditWaivers(scopedFile, path.join(tmp, 'archive', 'intro.mp4')).audit.activeJudges.size, 0);
+
+    // Match relative targets from the project containing .video-qa, even when
+    // qa_facts resolves each finding separately after loading a shared audit.
+    const projectFile = path.join(tmp, '.video-qa', 'waivers.json');
+    await addWaiverEntry(projectFile, {
+      judge: 'facts.unverified_number', target: 'subs/cut.srt',
+      guard: 'approved teaser', reason: 'Only this cut uses an illustrative statistic.',
+    });
+    await addWaiverEntry(projectFile, {
+      judge: 'external.warn', rule: 'brand', target: 'cut.mp4',
+      guard: 'approved logo', reason: 'Only the original cut uses the approved logo.',
+    });
+    const { audit } = loadAndAuditWaivers(projectFile);
+    const files = ['subs/cut.srt', 'archive/subs/cut.srt'].map((p) => path.join(tmp, p));
+    const scopedFacts = applyWaiversAndSummarize(
+      files.map((file) => ({ code: 'facts.unverified_number', message: '99%', detail: { file } })),
+      undefined, null, (f) => activeWaiversForTarget(audit, f.detail.file),
+    );
+    assert.deepEqual(scopedFacts.findings.map((f) => f.waived), [true, false]);
+    assert.equal(isGatePassing(scopedFacts.tiers, true), false);
+    assert.equal(audit.activeJudges.size, 0);
+    assert.equal(audit.activeRuleWaivers.size, 0);
+    assert.ok(loadAndAuditWaivers(projectFile, path.join(tmp, 'cut.mp4')).audit.activeRuleWaivers.get('external.warn').has('brand'));
+    assert.equal(loadAndAuditWaivers(projectFile, path.join(tmp, 'archive', 'cut.mp4')).audit.activeRuleWaivers.size, 0);
+    if (process.platform === 'win32') {
+      const upper = path.join(tmp, '.VIDEO-QA', 'waivers.json');
+      assert.ok(loadAndAuditWaivers(upper, files[0].toUpperCase()).audit.activeJudges.has('facts.unverified_number'));
+      assert.equal(loadAndAuditWaivers(upper, files[1]).audit.activeJudges.size, 0);
+    }
+
+    const legacyFile = path.join(tmp, 'legacy.json');
+    writeFileSync(legacyFile, '\uFEFF' + JSON.stringify([
+      { ...audit.valid[0].waiver, target: 'subs\\draft\\..\\cut.srt' },
+      { ...audit.valid[1].waiver, target: files[1] },
+      { ...audit.valid[0].waiver, reason: { toString: 0 } },
+    ]));
+    const legacy = loadAndAuditWaivers(legacyFile, files[0]).audit;
+    assert.equal(legacy.invalid.length, 1);
+    assert.ok(legacy.activeJudges.has('facts.unverified_number'));
+    assert.equal(legacy.activeRuleWaivers.size, 0);
+    const other = activeWaiversForTarget(legacy, files[1]);
+    assert.equal(other.activeJudges.size, 0);
+    assert.ok(other.activeRuleWaivers.get('external.warn').has('brand'));
+
+    // An explicitly broken scope must never turn into a blanket waiver.
+    const [scoped] = introLoaded.waivers;
+    for (const target of ['', '   ', null, false, 0, [], {}]) {
+      const audit = auditWaivers([{ ...scoped, target }]);
+      assert.equal(audit.invalid.length, 1, 'Invalid target ' + JSON.stringify(target));
+      assert.equal(activeWaiversForTarget(audit, 'outro.mp4').activeJudges.size, 0);
+    }
+    assert.equal(validateWaiver({ ...scoped, reason: {} }).ok, false);
+    assert.equal(validateWaiver({ ...scoped, judge: 'constructor' }).ok, false);
+    await assert.rejects(addWaiverEntry(scopedFile, { ...scoped, target: ' ', reason: 'A different explanation for the outro' }), /target/);
+    assert.equal(loadAndAuditWaivers(scopedFile).waivers.length, 1);
+
+    const mixedAudit = auditWaivers([
+      ...introLoaded.waivers,
+      { judge: 'motion.uniform_drift', guard: 'shared visual style', reason: 'Shared camera moves were verified across both renders.' },
+      { judge: 'external.error', rule: 'text.contrast', target: 'intro.mp4', guard: 'intro contrast', reason: 'Intro contrast was verified against the final background.' },
+      { judge: 'external.error', rule: 'motion.bounds', guard: 'shared camera bounds', reason: 'Camera bounds were verified across both final renders.' },
+    ]);
+    assert.deepEqual([...mixedAudit.activeJudges], ['motion.uniform_drift']);
+    assert.deepEqual([...mixedAudit.activeRuleWaivers.get('external.error')], ['motion.bounds']);
+    for (const target of [null, [], undefined]) {
+      const { activeJudges, activeRuleWaivers } = activeWaiversForTarget(mixedAudit, target);
+      assert.deepEqual([...activeJudges], ['motion.uniform_drift']);
+      assert.deepEqual([...activeRuleWaivers.get('external.error')], ['motion.bounds']);
+    }
 
     // 7. Rule-scoped waivers: external.error/external.warn require non-empty rule (wildcard '*' forbidden)
     assert.equal(

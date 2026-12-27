@@ -3,75 +3,108 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { addWaiverEntry, loadAndAuditWaivers } from './lib/waivers.mjs';
-import { computeReadinessScore } from './lib/compare.mjs';
+import { computeReadinessScore, incompleteProbes } from './lib/compare.mjs';
 import { runReframeProbeAsync } from './lib/reframe-probe.mjs';
-import { applyWaiversAndSummarize, isGatePassing } from './lib/tiers.mjs';
+import { applyWaiversAndSummarize, probePassed } from './lib/tiers.mjs';
 import { dispatchToolCall, SERVER_INFO } from './mcp-server.mjs';
 
-/** @type {import('node:util').ParseArgsOptionsConfig} */
-const CLI_OPTIONS = {
-  strict: { type: 'boolean', default: false },
-  json: { type: 'boolean', default: false },
-  loop: { type: 'boolean', default: false },
-  add: { type: 'boolean', default: false },
-  help: { type: 'boolean', short: 'h', default: false },
-  version: { type: 'boolean', short: 'v', default: false },
-  'expect-size': { type: 'string' },
-  'expect-fps': { type: 'string' },
-  'expect-duration': { type: 'string' },
-  'expect-audio': { type: 'string' },
-  'safe-zone': { type: 'string' },
-  platform: { type: 'string' },
-  'external-report': { type: 'string' },
-  events: { type: 'string' },
-  profile: { type: 'string' },
-  output: { type: 'string', short: 'o' },
-  'beats-per-bar': { type: 'string' },
-  'phrase-bars': { type: 'string' },
-  music: { type: 'string' },
-  beats: { type: 'string' },
-  'no-hook': { type: 'boolean', default: false },
-  'no-attention': { type: 'boolean', default: false },
-  release: { type: 'boolean', default: false },
-  reframe: { type: 'boolean', default: false },
-  proxy: { type: 'boolean', default: false },
-  'max-payoff': { type: 'string' },
-  'max-valley': { type: 'string' },
-  'max-dead-tail': { type: 'string' },
-  calibration: { type: 'string' },
-  'render-json': { type: 'string' },
-  cover: { type: 'string' },
-  video: { type: 'string' },
-  title: { type: 'string' },
-  personas: { type: 'string' },
-  'comparison-report': { type: 'string' },
-  waivers: { type: 'string' },
-  cuts: { type: 'string' },
-  timeline: { type: 'string' },
-  bpm: { type: 'string' },
-  tol: { type: 'string' },
-  granularity: { type: 'string' },
-  fps: { type: 'string' },
-  rule: { type: 'string' },
-  rhythm: { type: 'boolean', default: false },
-  captions: { type: 'string' },
-  targets: { type: 'string' },
-  audience: { type: 'string' },
-  'work-dir': { type: 'string' },
-  judge: { type: 'string' },
-  guard: { type: 'string' },
-  reason: { type: 'string' },
-  target: { type: 'string' },
-  'blind-report': { type: 'string' },
-  checks: { type: 'string' },
-  script: { type: 'string' },
-  facts: { type: 'string' },
+const QA = ['strict', 'waivers'];
+const VIDEO = ['expect-size', 'expect-fps', 'expect-duration', 'expect-audio', 'safe-zone',
+  'platform', 'external-report', 'render-json', 'reframe', 'loop'];
+const RHYTHM = ['cuts', 'timeline', 'music', 'beats', 'events', 'bpm', 'tol'];
+const CAPTIONS = ['granularity', 'fps'];
+const ATTENTION = ['max-valley', 'max-dead-tail'];
+const WAIVER_FIELDS = ['judge', 'guard', 'reason', 'rule', 'target'];
+
+// Keep parsing and the command allowlists in sync, including options before positionals.
+function command(maxArgs, ...options) {
+  return { maxArgs, options: new Set(['json', ...options]) };
+}
+const COMMANDS = {
+  check: command(1, ...QA, ...VIDEO),
+  beats: command(1, 'output', 'fps', 'beats-per-bar', 'phrase-bars', 'bpm'),
+  hook: command(1, ...QA, 'max-payoff', 'calibration'),
+  attention: command(1, ...QA, ...ATTENTION, 'calibration'),
+  cover: command(1, ...QA, 'video', 'title'),
+  reframe: command(1, 'strict'),
+  compare: command(2, 'platform', 'rhythm'),
+  calibrate: command(2, 'output'),
+  rhythm: command(1, ...QA, ...RHYTHM),
+  facts: command(Infinity, ...QA),
+  captions: command(2, ...QA, ...CAPTIONS),
+  score: command(1, 'strict', 'events', 'profile'),
+  gate: command(1, ...QA, ...VIDEO, ...RHYTHM, ...CAPTIONS, ...ATTENTION, 'max-payoff', 'calibration',
+    'release', 'profile', 'no-hook', 'no-attention', 'rhythm', 'cover', 'title', 'captions', 'facts', 'targets'),
+  'blind prepare': command(2, 'work-dir', 'audience', 'personas', 'proxy'),
+  'blind compare-prepare': command(3, 'work-dir', 'audience', 'proxy'),
+  'blind verify': command(2, 'work-dir', 'blind-report', 'checks', 'script', 'facts', 'strict'),
+  'blind compare-verify': command(2, 'work-dir', 'comparison-report'),
+  'blind status': command(2, 'work-dir', 'strict'),
+  waivers: command(1, 'add', ...WAIVER_FIELDS),
+  skill: { maxArgs: 0, options: new Set() },
 };
+
+const FLAGS = new Set(['strict', 'json', 'loop', 'add', 'no-hook', 'no-attention', 'release', 'reframe', 'proxy', 'rhythm']);
+/** @type {import('node:util').ParseArgsOptionsConfig} */
+const CLI_OPTIONS = { help: { type: 'boolean', short: 'h' } };
+for (const { options } of Object.values(COMMANDS)) {
+  for (const name of options) CLI_OPTIONS[name] = { type: FLAGS.has(name) ? 'boolean' : 'string' };
+}
+CLI_OPTIONS.output.short = 'o';
+
+function validateCommand(cmd, { positionals, values, tokens }) {
+  const name = cmd === 'blind' ? `blind ${positionals[0] ?? ''}` : cmd;
+  if (!Object.hasOwn(COMMANDS, name)) throw new Error(`Unknown subcommand: ${name}`);
+  const { maxArgs, options } = COMMANDS[name];
+  const seen = new Set();
+  for (const token of tokens) {
+    if (token.kind !== 'option') continue;
+    const key = token.name;
+    if (!options.has(key)) throw new Error(`--${key} is not supported by ${name}`);
+    if (seen.has(key) && token.value !== undefined) throw new Error(`--${key} can only be specified once`);
+    seen.add(key);
+    if (token.value !== undefined && !token.value.trim()) throw new Error(`--${key} requires a non-empty value`);
+  }
+  if (positionals.length > maxArgs) throw new Error(`Unexpected argument for ${name}: ${positionals[maxArgs]}`);
+  if (positionals.some(p => !p.trim())) throw new Error(`Empty argument for ${name}`);
+
+  function reject(keys, reason) {
+    const key = keys.find(k => seen.has(k));
+    if (key) throw new Error(`--${key} ${reason}`);
+  }
+  if (cmd === 'waivers' && !values.add) reject(WAIVER_FIELDS, 'requires --add');
+  if (cmd === 'gate') {
+    if (!values.captions) reject(CAPTIONS, 'requires --captions');
+    if (!values.cover) reject(['title'], 'requires --cover');
+    if (values['no-hook']) reject(['max-payoff'], 'cannot be used with --no-hook');
+    if (values['no-attention']) reject(ATTENTION, 'cannot be used with --no-attention');
+    if (values['no-hook'] && values['no-attention']) reject(['calibration'], 'requires hook or attention');
+    if (values.profile === 'default') reject(['release'], 'conflicts with --profile default');
+  }
+}
 
 function formatVerdict(ok, reflexActive = 0) {
   if (!ok) return 'FAIL';
   if (reflexActive > 0) return `PASS (${reflexActive} warning${reflexActive === 1 ? '' : 's'})`;
   return 'PASS';
+}
+
+function probeVerdict(probe) {
+  if (probe.status === 'INSUFFICIENT_DATA') {
+    return `${probe.ok ? 'SKIP' : 'FAIL'} (${probe.reason || probe.status})`;
+  }
+  return formatVerdict(Boolean(probe.ok), probe.tiers?.reflex?.active ?? 0);
+}
+
+function printIgnoredInputs(probe) {
+  if (!probe.ignoredInputs?.length) return;
+  const flags = probe.ignoredInputs.map(key => '--' + key.replace(/_path$/, ''));
+  console.log('  Ignored inputs: ' + flags.join(', '));
+}
+
+function parseCuts(value) {
+  if (value === undefined) return undefined;
+  return value.split(',').map((s) => s.trim() ? Number(s) : NaN);
 }
 
 function readJsonOption(raw) {
@@ -125,12 +158,13 @@ Usage:
     [--events cuts|accents|both] [--cover <img.png>] [--title "..."] [--captions <path>] [--facts <FACTS.md>] [--targets <a,b>]
     [--platform <preset>] [--external-report <check.json>] [--render-json <render.json>] [--reframe] [--waivers <path>] [--strict] [--json]
   video-qa-mcp blind prepare <video>    Prepare anonymous blind review pack [--audience "..."] [--personas "a,b"] [--proxy] [--work-dir <dir>] [--json]
-  video-qa-mcp blind verify <requestId> Verify blind review & narrative checks --blind-report <json|@file> --checks <json|@file>
+  video-qa-mcp blind verify <requestId> Verify blind review & narrative checks --blind-report <json|@file> --checks <json|@file> [--strict] [--work-dir <dir>]
   video-qa-mcp blind compare-prepare <v1> <v2>
                                         Prepare anonymized A/B blind comparison pack [--audience "..."] [--proxy] [--work-dir <dir>]
   video-qa-mcp blind compare-verify <requestId> --comparison-report <json|@file>
                                         Unblind & seal A/B comparison result
-  video-qa-mcp blind status <requestId> Check blind review status [--work-dir <dir>] [--json]
+  video-qa-mcp blind status <requestId> Check blind review status [--work-dir <dir>] [--strict] [--json]
+                                        With --strict, require pass (single) or completed (A/B)
   video-qa-mcp waivers <waivers.json>   Audit waivers or add with --add --judge <code> --guard <text> --reason <text> [--rule <name>] [--target <file>]
   video-qa-mcp skill                    Print bundled SKILL.md for agent integration
 `);
@@ -146,15 +180,9 @@ export async function runCli(argv) {
     console.log(SERVER_INFO.version);
     return 0;
   }
-  if (cmd === 'skill') {
-    const skillPath = new URL('../skills/video-qa/SKILL.md', import.meta.url);
-    process.stdout.write(readFileSync(skillPath, 'utf8'));
-    return 0;
-  }
-
   let parsed;
   try {
-    parsed = parseArgs({ args: rest, options: CLI_OPTIONS, allowPositionals: true, strict: true });
+    parsed = parseArgs({ args: rest, options: CLI_OPTIONS, allowPositionals: true, strict: true, tokens: true });
   } catch (err) {
     console.error(`Argument error: ${err.message}`);
     return 2;
@@ -169,6 +197,12 @@ export async function runCli(argv) {
   const strict = Boolean(values.strict);
 
   try {
+    validateCommand(cmd, parsed);
+    if (cmd === 'skill') {
+      const skillPath = new URL('../skills/video-qa/SKILL.md', import.meta.url);
+      process.stdout.write(readFileSync(skillPath, 'utf8'));
+      return 0;
+    }
     if (cmd === 'check') {
       const video = positionals[0];
       if (!video) { console.error('Missing <video.mp4>'); return 2; }
@@ -190,7 +224,7 @@ export async function runCli(argv) {
       if (asJson) {
         console.log(JSON.stringify(res, null, 2));
       } else {
-        console.log(`${formatVerdict(res.ok, res.tiers.reflex.active)} ${path.basename(res.file)} (${res.info.width}x${res.info.height} @${res.info.fps}fps, ${res.info.duration}s)`);
+        console.log(`${probeVerdict(res)} ${path.basename(res.file)} (${res.info.width}x${res.info.height} @${res.info.fps}fps, ${res.info.duration}s)`);
         console.log(`Tiers: floor=${res.tiers.floor.active} active, reflex=${res.tiers.reflex.active} active (${res.tiers.reflex.waived} waived), finish=${res.tiers.finish.active}`);
         for (const s of res.specs) console.log(`  [spec:${s.spec}] ${s.status}: ${s.message}`);
         for (const f of res.findings) console.log(`  [${f.tier}:${f.code}${f.waived ? ':waived' : ''}] ${f.message}`);
@@ -234,7 +268,7 @@ export async function runCli(argv) {
       if (asJson) console.log(JSON.stringify(res, null, 2));
       else {
         const m = res.metrics;
-        const verdict = formatVerdict(res.ok, res.tiers.reflex.active);
+        const verdict = probeVerdict(res);
         console.log(`${verdict} hook ${path.basename(video)} (score=${m?.hookScore ?? '?'}/100, payoff=${m?.firstPayoffSec ?? 'none'}s, textCard=${m?.textCardTotalSec ?? 0}s)`);
         for (const f of res.findings) console.log(`  [${f.tier}:${f.code}${f.waived ? ':waived' : ''}] ${f.message}`);
       }
@@ -254,7 +288,7 @@ export async function runCli(argv) {
       });
       if (asJson) console.log(JSON.stringify(res, null, 2));
       else {
-        const verdict = formatVerdict(res.ok, res.tiers.reflex.active);
+        const verdict = probeVerdict(res);
         const sfx = res.sfxCoverage ? `, sfx=${Math.round(res.sfxCoverage.coverageRatio * 100)}%` : '';
         console.log(`${verdict} attention ${path.basename(video)} (score=${res.attentionScore ?? '?'}/100, mean=${res.meanAttention ?? '?'}, valleys=${res.valleys?.length ?? 0}, deadTail=${res.deadTailSec ?? 0}s, luma=${res.color?.meanLuma ?? '?'}${sfx})`);
         for (const f of res.findings) console.log(`  [${f.tier}:${f.code}${f.waived ? ':waived' : ''}] ${f.message}`);
@@ -288,11 +322,11 @@ export async function runCli(argv) {
       if (!video) { console.error('Missing <video.mp4>'); return 2; }
       const raw = /** @type {any} */ (await runReframeProbeAsync(path.resolve(video)));
       const { findings, tiers } = applyWaiversAndSummarize(raw.findings ?? []);
-      const ok = isGatePassing(tiers, strict);
+      const ok = probePassed(raw.status, tiers, strict);
       const res = { ok, strict, ...raw, tiers, findings };
       if (asJson) console.log(JSON.stringify(res, null, 2));
       else {
-        const label = res.checked ? formatVerdict(ok, tiers.reflex.active) : 'SKIP';
+        const label = !ok || res.checked ? formatVerdict(ok, tiers.reflex.active) : 'SKIP';
         const infoTxt = res.checked
           ? `centerRetained=${Math.round((res.medianCenterRetainedShare ?? 0) * 100)}%, dynamicPan=${Math.round((res.avgDynamicPanRetainedShare ?? 0) * 100)}%`
           : (res.reason ?? 'not checked');
@@ -341,9 +375,7 @@ export async function runCli(argv) {
     if (cmd === 'rhythm') {
       const media = positionals[0];
       if (!media) { console.error('Missing <media>'); return 2; }
-      const cuts = typeof values.cuts === 'string'
-        ? values.cuts.split(',').map((s) => Number(s.trim())).filter(Number.isFinite)
-        : undefined;
+      const cuts = parseCuts(values.cuts);
       const res = await dispatchToolCall('qa_rhythm', {
         media_path: media,
         ...(cuts ? { cuts } : {}),
@@ -358,11 +390,10 @@ export async function runCli(argv) {
       });
       if (asJson) console.log(JSON.stringify(res, null, 2));
       else {
-        const label = res.ok
-          ? (res.status !== 'OK' ? 'SKIP' : formatVerdict(true, res.tiers?.reflex?.active ?? 0))
-          : 'FAIL';
+        const label = probeVerdict(res);
         const acc = res.accents ? ` accents=${res.accents.totalAccents} (${Math.round(res.accents.onBeatRatio * 100)}% on-beat, med=${res.accents.medianOffsetMs}ms)` : '';
         console.log(`${label} rhythm (${res.status}) bpm=${res.bpm ?? '?'} cuts=${res.totalCuts ?? 0} median=${res.medianOffsetMs ?? '?'}ms${acc}`);
+        printIgnoredInputs(res);
         for (const f of res.findings ?? []) console.log(`  [${f.tier}:${f.code}${f.waived ? ':waived' : ''}] ${f.message}`);
       }
       return res.ok ? 0 : 1;
@@ -425,6 +456,18 @@ export async function runCli(argv) {
     if (cmd === 'gate') {
       const video = positionals[0];
       if (!video) { console.error('Missing <video.mp4>'); return 2; }
+      if (values.profile !== undefined && !['release', 'default'].includes(String(values.profile))) {
+        throw new Error('Gate profile must be default or release');
+      }
+      if (values.targets !== undefined && !values.facts) {
+        throw new Error('--targets requires --facts <path>');
+      }
+      const targetList = typeof values.targets === 'string'
+        ? values.targets.split(',').map((s) => s.trim())
+        : (values.captions ? [String(values.captions)] : []);
+      if (values.facts && (!targetList.length || targetList.includes(''))) {
+        throw new Error('--facts requires non-empty --targets <a,b> or --captions <path>');
+      }
       const isRelease = Boolean(values.release || values.profile === 'release');
       const gateStrict = strict || isRelease;
       const waiversOpt = values.waivers !== undefined ? { waivers_path: path.resolve(String(values.waivers)) } : {};
@@ -475,11 +518,9 @@ export async function runCli(argv) {
           strict: gateStrict,
         });
       }
-      const runRhythm = Boolean(isRelease || values.rhythm || values.timeline || values.cuts || values.bpm || values.music || values.beats || values.events);
+      const runRhythm = isRelease || values.rhythm || RHYTHM.some(key => values[key] !== undefined);
       if (runRhythm) {
-        const cuts = typeof values.cuts === 'string'
-          ? values.cuts.split(',').map((s) => Number(s.trim())).filter(Number.isFinite)
-          : undefined;
+        const cuts = parseCuts(values.cuts);
         gates.rhythm = await dispatchToolCall('qa_rhythm', {
           media_path: video,
           ...(cuts ? { cuts } : {}),
@@ -506,13 +547,6 @@ export async function runCli(argv) {
       }
 
       if (values.facts) {
-        const targetList = typeof values.targets === 'string'
-          ? values.targets.split(',').map((s) => s.trim()).filter(Boolean)
-          : (values.captions ? [String(values.captions)] : []);
-        if (!targetList.length) {
-          console.error('Usage with --facts requires --targets <a,b> or --captions <path>');
-          return 2;
-        }
         gates.facts = await dispatchToolCall('qa_facts', {
           facts_path: String(values.facts),
           target_paths: targetList,
@@ -536,17 +570,18 @@ export async function runCli(argv) {
       }
       const readinessScore = computeReadinessScore(gates);
 
-      const payload = { ok, strict: gateStrict, profile: isRelease ? 'release' : 'default', readinessScore, file: videoRes.file, tiers: mergedTiers, gates };
+      const payload = { ok, strict: gateStrict, profile: isRelease ? 'release' : 'default', readinessScore, incompleteProbes: incompleteProbes(gates), file: videoRes.file, tiers: mergedTiers, gates };
       if (asJson) {
         console.log(JSON.stringify(payload, null, 2));
       } else {
         console.log(`${formatVerdict(ok, mergedTiers.reflex.active)} gate ${path.basename(videoRes.file)} (readiness=${readinessScore}/100, floor=${mergedTiers.floor.active}, reflex=${mergedTiers.reflex.active}, waived=${mergedTiers.reflex.waived}, finish=${mergedTiers.finish.active})`);
         for (const [name, g] of gateEntries) {
-          const gLabel = formatVerdict(Boolean(g.ok), g.tiers?.reflex?.active ?? 0);
+          const gLabel = probeVerdict(g);
           console.log(`  [${name}] ${gLabel} (floor=${g.tiers?.floor?.active ?? 0}, reflex=${g.tiers?.reflex?.active ?? 0})`);
+          printIgnoredInputs(g);
         }
         for (const f of videoRes.findings) {
-          if (f.detail?.engine === 'ai-anim' || f.code === 'external.invalid_report') {
+          if (f.detail?.engine === 'ai-anim' || f.code.startsWith('external.')) {
             console.log(`  [${f.tier}:${f.code}${f.waived ? ':waived' : ''}] ${f.message}`);
           }
         }
@@ -612,7 +647,7 @@ export async function runCli(argv) {
           ...(values.facts !== undefined ? { facts_path: values.facts } : {}),
         });
         console.log(JSON.stringify(res, null, 2));
-        return strict && res.status === 'revise' ? 1 : 0;
+        return strict && res.status !== 'pass' ? 1 : 0;
       }
       if (sub === 'status' && target) {
         const res = await dispatchToolCall('review_blind', {
@@ -621,7 +656,7 @@ export async function runCli(argv) {
           ...(values['work-dir'] !== undefined ? { work_dir: values['work-dir'] } : {}),
         });
         console.log(JSON.stringify(res, null, 2));
-        return 0;
+        return strict && !['pass', 'completed'].includes(res.status) ? 1 : 0;
       }
       console.error('Usage: video-qa-mcp blind prepare <video> | verify <requestId> ... | status <requestId>');
       return 2;
@@ -642,7 +677,7 @@ export async function runCli(argv) {
       }
       const res = loadAndAuditWaivers(filePath);
       console.log(JSON.stringify(res, null, 2));
-      return res.audit.invalid.length ? 1 : 0;
+      return (positionals.length && !res.exists) || res.parseError || res.audit.invalid.length ? 1 : 0;
     }
 
     console.error(`Unknown subcommand: ${cmd}`);

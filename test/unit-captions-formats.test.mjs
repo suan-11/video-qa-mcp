@@ -1,6 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { groupWordCues, parseCaptionsInput } from '../src/lib/captions-formats.mjs';
+import { extractSubtitleTextLines, groupWordCues, parseCaptionsInput } from '../src/lib/captions-formats.mjs';
 import { analyzeCaptionsAlignment } from '../src/lib/captions-probe.mjs';
 
 export async function run() {
@@ -126,4 +126,66 @@ export async function run() {
 
   // 8. Unrecognized JSON must throw
   assert.throws(() => parseCaptionsInput(JSON.stringify({ foo: 'bar' }), '.json'), /Unrecognized captions JSON/);
+
+  const vtt = [
+    '\uFEFFWEBVTT test', 'Kind: captions', '', 'NOTE 93%', 'metadata 94%', '',
+    'STYLE', '::cue { opacity: 0.9 }', '', 'REGION', 'width:50%', '',
+    'scene 42%', '00:00.000 --> 00:01.250 align:start', 'Title', '<v Ann>98%</v>', '',
+    'bad', '00:60.000 --> 00:62.000', '97%',
+  ];
+  for (const sep of ['\n', '\r\n', '\r']) {
+    const named = [
+      'WEBVTT', '', 'NOTE', '00:00.000 --> 00:01.000', 'one', '',
+      'STYLE', '00:01.000 --> 00:02.000', 'two', '',
+      'REGION', 'broken --> 00:03.000', 'three', '',
+      '00:03.000 --> 00:04.000', 'four',
+    ].join(sep);
+    const identified = parseCaptionsInput(named, '.vtt').cues;
+    assert.deepEqual(identified.map(c => c.lineNo), [4, 8, 12, 15]);
+    assert.deepEqual(extractSubtitleTextLines(named, '.vtt'), [
+      { lineNo: 5, text: 'one' }, { lineNo: 9, text: 'two' },
+      { lineNo: 13, text: 'three' }, { lineNo: 16, text: 'four' },
+    ]);
+    const invalid = analyzeCaptionsAlignment(identified, null).findings;
+    assert.equal(invalid[0].code, 'captions.invalid_timing');
+    assert.match(invalid[0].message, /line 12/);
+
+    const cues = parseCaptionsInput(vtt.join(sep), '.vtt').cues;
+    assert.equal(cues.length, 2);
+    assert.equal(cues[0].lineNo, 14);
+    assert.equal(cues[0].end, 1.25);
+    assert.equal(cues[0].text, 'Title 98%');
+    assert.equal(analyzeCaptionsAlignment(cues, null).findings[0].code, 'captions.invalid_timing');
+    assert.deepEqual(extractSubtitleTextLines(vtt.join(sep), '.vtt'), [
+      { lineNo: 15, text: 'Title' }, { lineNo: 16, text: '98%' }, { lineNo: 20, text: '97%' },
+    ]);
+  }
+  const broken = parseCaptionsInput([
+    '1\n00:00:00,000 --> 00:00:01,000\nok',
+    '2\n00:65:00,000 --> 01:10:00,000\nbad minutes',
+    '3\nbroken --> 00:00:04,000\nbad start',
+    '4\nno time at all',
+  ].join('\n\n'), '.srt');
+  assert.equal(analyzeCaptionsAlignment(broken.cues, null).findings.filter(f => f.code === 'captions.invalid_timing').length, 3);
+  const badAss = parseCaptionsInput('[Events]\rFormat: Start, End, Text\rDialogue: 0:00:01.00,0:00:02.00\rDialogue: 0:00:60.00,0:02:00.00,bad', '.ssa');
+  assert.equal(analyzeCaptionsAlignment(badAss.cues, null).findings.filter(f => f.code === 'captions.invalid_timing').length, 2);
+
+  for (const invalid of [null, false, true, '', ' ', [], {}]) {
+    for (const data of [
+      [null, { startMs: invalid, endMs: 2000, text: 'word' }],
+      [{ from: 0, to: invalid, text: 'word' }, null],
+      [{ start: '0', end: invalid, word: 'word' }, null],
+      { segments: [null, { start: invalid, end: 2, text: 'phrase' }] },
+      { lines: [{ start: 0, end: invalid, dur: 1, text: 'phrase' }, null] },
+      { words: [null, { start: 0, end: invalid, word: 'word' }] },
+    ]) {
+      const parsed = parseCaptionsInput(JSON.stringify(data), '.json');
+      const result = analyzeCaptionsAlignment(parsed.cues, null, { rawItems: parsed.rawItems });
+      assert.equal(result.findings.filter(f => f.code === 'captions.invalid_timing').length, 2);
+    }
+  }
+  const fallback = parseCaptionsInput('\uFEFF' + JSON.stringify({ segments: [], words: [{ start: '0', word: 'hello' }] }), '.json');
+  assert.equal(fallback.format, 'whisper-words-json');
+  assert.equal(fallback.cues[0].end, 0.25);
+  assert.ok(analyzeCaptionsAlignment([], null).findings.some(f => f.code === 'captions.empty'));
 }

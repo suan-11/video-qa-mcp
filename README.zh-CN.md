@@ -65,6 +65,14 @@ npx @suan-11/video-qa-mcp blind verify <requestId> --blind-report @blind.json --
 npx @suan-11/video-qa-mcp waivers .video-qa/waivers.json --add --judge external.error --rule text.contrast --guard "neon pill verified" --reason "Neon glow contrast verified manually on frame 12."
 ```
 
+`gate --release` 会开启严格检查并执行节奏分析。核验事实时，可用 `--facts FACTS.md --targets captions.json,src/Video.tsx` 指定核验对象。省略 `--targets` 时，默认核验 `--captions` 指定的字幕。传入当前命令不支持的选项、空白参数值或多余的位置参数时，CLI 返回退出码 2。
+
+探针返回 `INSUFFICIENT_DATA` 时，可在门禁结果的 `incompleteProbes` 中查看哪些检查缺少数据。预览模式允许跳过这些检查并降低就绪分，严格模式和发布模式都会判定失败。
+
+节奏检查优先使用 `--beats`，其次才是 `--music` 和 `--bpm`。手填的 `--cuts` 优先于 `--timeline`。`--events accents` 只检查视觉重音，跳过这两种切点来源。命令行会列出忽略的选项，节奏报告的 `ignoredInputs` 字段会列出对应的 MCP 参数名。只检查切点时，至少需要两个不同且早于片尾的时间点。纯音频输入以音频结束时间为准。
+
+对比两个版本时，如果一侧缺少对应的检测结果，就不能据此判定问题已修复或新增。两版缺测项目不同且 `floor` 数量相同时，结论为 `MIXED`。
+
 ## 多引擎兼容矩阵
 
 | 引擎 | 字幕 / 词点 | 事实核查（`qa_facts`） | 时间线切点 | 外部报告融合 |
@@ -103,6 +111,10 @@ node bin/video-qa-mcp.mjs score attention.json --strict --json
 
 视频输入用 FFmpeg 抽样，运动信号回看 0.15 秒。`rhythm.json` 提供 `pressure`、`hold`、`release`、`residue` 时间段，段中还可声明归一化的 `focus` 框。缺少完整节奏表时，注意力节奏记为未评。缺少可测主体框时，焦点质量也记为未评。`--strict` 沿用原先的注意力验收口径，要求开头、释放波和拟合分同时达线。复杂度与重复度是读数，注意力分是画面显著性的代理指标。
 
+对现有注意力报告评分时，省略 `--events` 会使用报告内置的节奏表。显式指定的事件文件会覆盖内置表。空数组表示节奏未评，JSON `null` 会报错。
+
+采样中的 `concentration`、`focusShare` 和 `hotspot` 的两个坐标都应为 0 到 1 之间的数值。`focus` 框的坐标必须是有限数值，宽高必须为正数。缺少测量数据时可省略相应字段或填 `null`。
+
 ## 12 个 MCP 工具
 
 | 工具 | 核心功能 | 主要输出 |
@@ -126,10 +138,19 @@ node bin/video-qa-mcp.mjs score attention.json --strict --json
 - **内置 MCP Prompts**（`prompts/list`）：`video-qa-gate`（确定性 QA 与修片门禁）与 `blind-review-sop`（隔离盲审子智能体流程）。
 - **插件包**：仓库根目录已附带 `plugin.json`、`mcp_config.json`、`skills/video-qa/SKILL.md` 与 `agents/video-blind-reviewer.md`。
 
+## 三级判定与豁免
+
+- **floor** 一旦触发就会阻止通过，不能豁免。例如指定的外部报告缺失、格式损坏、外部检查明确失败或事实核验对象缺失。
+- **reflex** 默认给出警告，严格模式下未豁免的警告会阻止通过。豁免需提供 `judge`、可核验的 `guard` 和至少 12 个字符的 `reason`。豁免 `external.error` 或 `external.warn` 还需写明具体的 `rule`。
+- **finish** 记录观察结果，不影响是否通过。
+
+显式传给 `--waivers` 的文件必须存在。豁免项的 `target` 按完整路径匹配。在 `.video-qa/waivers.json` 中，相对路径从项目根目录解析。在其他目录中，从豁免文件所在目录解析。豁免 `subs/cut.srt` 不会影响 `archive/subs/cut.srt`。
+
 ## 运行测试、类型检查与 Before/After 演示
 
 ```sh
 npm run check
+npm run test:pack
 npm run demo
 ```
 

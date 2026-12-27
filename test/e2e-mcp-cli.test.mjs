@@ -1,7 +1,7 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -100,6 +100,66 @@ export async function run() {
     writeFileSync(factsPath, 'Speedup is 3.2x across 60fps renders.\n', 'utf8');
     writeFileSync(srtPath, '1\n00:00:00,000 --> 00:00:02,000\nWe measured 3.2x speedup at 60fps.\n', 'utf8');
 
+    // A recognized option must never be silently ignored by another command.
+    for (const [option, ...args] of [
+      ['--release', 'facts', factsPath, srtPath],
+      ['--strict', 'compare', goodVideo, badVideo],
+      ['--profile', 'check', goodVideo, '--profile=release'],
+      ['--proxy', 'blind', 'status', 'unused', '--work-dir', tmp],
+      ['--judge', 'waivers', '--judge=facts.unverified_number'],
+      ['--fps', 'gate', goodVideo, '--fps=30'],
+      ['--granularity', 'gate', goodVideo, '--granularity=word'],
+      ['--title', 'gate', goodVideo, '--title=unseen'],
+      ['--max-payoff', 'gate', goodVideo, '--no-hook', '--max-payoff=1'],
+      ['--max-valley', 'gate', goodVideo, '--no-attention', '--max-valley=2'],
+      ['--max-dead-tail', 'gate', goodVideo, '--no-attention', '--max-dead-tail=1'],
+      ['--calibration', 'gate', goodVideo, '--no-attention', '--no-hook', '--calibration=ignored'],
+      ['--release', 'gate', goodVideo, '--profile=default'],
+      ['--strict', 'skill'],
+      ['--waivers', 'facts', factsPath, srtPath, '--waivers=one.json', '--waivers=two.json'],
+    ]) {
+      if (!args.some(arg => arg.startsWith(option + '='))) args.push(option);
+      const rejected = runSync([process.execPath, BIN, ...args]);
+      assert.equal(rejected.status, 2, args.join(' '));
+      assert.ok(rejected.stderr.includes(option), rejected.stderr);
+    }
+    const extra = runSync([process.execPath, BIN, 'check', goodVideo, badVideo]);
+    assert.equal(extra.status, 2, 'check must not silently skip a second video');
+    assert.ok(extra.stderr.includes(badVideo));
+    const extraOutput = runSync([process.execPath, BIN, 'beats', goodVideo, '-o', 'first.json', '--output=second.json']);
+    assert.equal(extraOutput.status, 2);
+    assert.match(extraOutput.stderr, /--output/);
+
+    // Explicit waiver paths are required even in preview mode. An implicit default is optional.
+    const absent = path.join(tmp, 'missing-waivers.json');
+    const audit = runSync([process.execPath, BIN, 'waivers', absent]);
+    assert.equal(audit.status, 1);
+    assert.equal(JSON.parse(audit.stdout).exists, false);
+    const missing = runSync([process.execPath, BIN, 'facts', factsPath, srtPath, '--waivers', absent, '--json']);
+    assert.equal(missing.status, 1);
+    assert.deepEqual(JSON.parse(missing.stdout).tiers.floor.codes, ['waiver.invalid']);
+    assert.ok(!existsSync(absent));
+
+    // A malformed request must not prevent the next line from being processed.
+    const session = await runStdioMcpSession([
+      null, [], {}, { jsonrpc: '2.0', id: 1 }, { jsonrpc: '2.0', id: false, method: 'ping' },
+      { id: 1, method: 'ping' }, { jsonrpc: '2.0', id: null, method: 'ping' },
+      { jsonrpc: '2.0', id: 'bad-params', method: 'tools/call', params: [] },
+      { jsonrpc: '2.0', method: 'notifications/initialized' },
+      { jsonrpc: '2.0', id: 0, method: 'ping' },
+      { jsonrpc: '2.0', id: 'audit', method: 'tools/call', params: {
+        name: 'qa_facts', arguments: { facts_path: factsPath, target_paths: [srtPath], waivers_path: absent },
+      } },
+    ]);
+    assert.equal(session.code, 0, session.stderr);
+    assert.equal(session.lines.length, 10);
+    for (const msg of session.lines.slice(0, 7)) assert.equal(msg.error.code, -32600);
+    assert.equal(session.lines[7].error.code, -32602);
+    assert.deepEqual(session.lines[8], { jsonrpc: '2.0', id: 0, result: {} });
+    const missingMcp = JSON.parse(session.lines[9].result.content[0].text);
+    assert.equal(missingMcp.ok, false);
+    assert.deepEqual(missingMcp.tiers.floor.codes, ['waiver.invalid']);
+
     // 2. CLI check --strict on badVideo must exit 1
     const cliBad = runSync([process.execPath, BIN, 'check', badVideo, '--strict', '--json']);
     assert.equal(cliBad.status, 1, 'bad-slop.mp4 under --strict must exit 1');
@@ -115,6 +175,17 @@ export async function run() {
     ]);
     assert.equal(cliGood.status, 0, `goodVideo failed strict check: ${cliGood.stdout}`);
 
+    // Empty shell variables must never silently turn off requested checks.
+    for (const args of [
+      ['--cover='], ['--captions='], ['--facts='], ['--beats='], ['--music=  '],
+      ['--timeline='], ['--bpm='], ['--targets', srtPath],
+      ['--facts', factsPath, '--targets', srtPath + ', '],
+    ]) {
+      const invalid = runSync([process.execPath, BIN, 'gate', goodVideo, '--strict', '--json', ...args]);
+      assert.equal(invalid.status, 2, `gate should reject ${args.join(' ')}`);
+      assert.match(invalid.stderr, /--(cover|captions|facts|beats|music|timeline|bpm|targets)/);
+    }
+
     const aiAnimCheck = path.join(tmp, 'ai-anim-check.json');
     writeFileSync(aiAnimCheck, JSON.stringify({
       schema: 'ai-anim.check/v1', status: 'complete', task: 'good', renderer: 'legacy',
@@ -128,6 +199,58 @@ export async function run() {
     assert.equal(integrated.tiers.floor.active, 1);
     assert.equal(integrated.gates.video.externalReport.source.task, 'good');
     assert.ok(integrated.gates.video.findings.some((f) => f.code === 'ai-anim.scene.render-error' && f.tier === 'floor'));
+
+    const failedReport = path.join(tmp, 'failed.json');
+    writeFileSync(failedReport, JSON.stringify({ ok: false, lint: { ok: true } }));
+    const failedSource = runSync([process.execPath, BIN, 'check', goodVideo, '--external-report', failedReport, '--json']);
+    assert.equal(failedSource.status, 1);
+    assert.equal(JSON.parse(failedSource.stdout).externalReport.ok, false);
+
+    const shortVideo = path.join(tmp, 'three-frames.mp4');
+    const short = runSync([...ffmpegArgv(), '-v', 'error', '-i', goodVideo, '-an', '-frames:v', '3', shortVideo]);
+    assert.equal(short.status, 0, short.stderr);
+    const shortGate = runSync([process.execPath, BIN, 'gate', shortVideo, '--strict', '--no-hook', '--json']);
+    assert.equal(shortGate.status, 1);
+    const shortResult = JSON.parse(shortGate.stdout);
+    assert.equal(shortResult.gates.attention.status, 'INSUFFICIENT_DATA');
+    assert.equal(shortResult.gates.attention.ok, false);
+    assert.ok(shortResult.readinessScore < 100);
+    const singleFrame = path.join(tmp, 'single.mp4');
+    assert.equal(runSync([...ffmpegArgv(), '-v', 'error', '-i', goodVideo, '-an', '-frames:v', '1', singleFrame]).status, 0);
+    const oneCrop = runSync([process.execPath, BIN, 'reframe', singleFrame, '--strict', '--json']);
+    assert.equal(oneCrop.status, 1);
+    assert.equal(JSON.parse(oneCrop.stdout).status, 'INSUFFICIENT_DATA');
+    assert.deepEqual(JSON.parse(oneCrop.stdout).findings, []);
+    for (const [probe, video] of [['attention', shortVideo], ['hook', singleFrame]]) {
+      const incomplete = runSync([process.execPath, BIN, probe, video, '--strict', '--json']);
+      assert.equal(incomplete.status, 1, incomplete.stdout);
+      assert.equal(JSON.parse(incomplete.stdout).ok, false);
+      const preview = runSync([process.execPath, BIN, probe, video]);
+      assert.equal(preview.status, 0);
+      assert.match(preview.stdout, /^SKIP.*INSUFFICIENT/);
+    }
+    assert.deepEqual(shortResult.incompleteProbes, ['motion', 'attention']);
+    const shortCheck = runSync([process.execPath, BIN, 'check', shortVideo, '--strict', '--json']);
+    assert.equal(shortCheck.status, 1, shortCheck.stdout);
+    assert.deepEqual(JSON.parse(shortCheck.stdout).incompleteProbes, ['motion']);
+
+    // A single sampled crop frame cannot measure movement. Disabling unrelated
+    // probes must not let an incomplete video analysis pass a strict gate.
+    const halfSecond = path.join(tmp, 'half-second.mp4');
+    const half = runSync([...ffmpegArgv(), '-v', 'error', '-i', goodVideo, '-an', '-frames:v', '12', halfSecond]);
+    assert.equal(half.status, 0, half.stderr);
+    const partial = runSync([process.execPath, BIN, 'gate', halfSecond, '--strict', '--no-hook', '--no-attention', '--reframe', '--json']);
+    assert.equal(partial.status, 1, partial.stdout);
+    assert.deepEqual(JSON.parse(partial.stdout).incompleteProbes, ['motion', 'reframe']);
+    assert.ok(JSON.parse(partial.stdout).readinessScore < 100);
+    for (const command of ['check', 'reframe']) {
+      const preview = runSync([process.execPath, BIN, command, halfSecond, '--json']);
+      assert.equal(preview.status, 0, preview.stdout);
+      assert.equal(JSON.parse(preview.stdout).status, 'INSUFFICIENT_DATA');
+      const strict = runSync([process.execPath, BIN, command, halfSecond, '--strict']);
+      assert.equal(strict.status, 1, strict.stdout);
+      assert.match(strict.stdout, /^FAIL.*INSUFFICIENT/);
+    }
 
     const rhythmPath = path.join(tmp, 'rhythm.json');
     writeFileSync(rhythmPath, JSON.stringify([
@@ -145,7 +268,18 @@ export async function run() {
 
     // 3b. Auto-detected 125 BPM cuts via scdet must pass rhythm --strict
     const cliRhythm125 = runSync([process.execPath, BIN, 'rhythm', '--strict', '--json', beat125Video]);
+    for (const cmd of ['rhythm', 'gate']) {
+      const typo = runSync([process.execPath, BIN, cmd, goodVideo, '--events', 'cut', '--strict', '--json']);
+      assert.equal(typo.status, 2);
+      assert.match(typo.stderr, /events.*cuts.*accents.*both/i);
+    }
     assert.equal(cliRhythm125.status, 0, `125 BPM auto-cut rhythm failed: ${cliRhythm125.stdout}`);
+    const tolGate = runSync([process.execPath, BIN, 'gate', beat125Video, '--no-hook', '--no-attention', '--tol=35', '--json']);
+    assert.equal(tolGate.status, 0, tolGate.stderr);
+    assert.equal(JSON.parse(tolGate.stdout).gates.rhythm.status, 'OK');
+    const badTol = runSync([process.execPath, BIN, 'gate', goodVideo, '--tol=0']);
+    assert.equal(badTol.status, 2);
+    assert.match(badTol.stderr, /tolerance_ms/);
 
     // 3c. CLI facts with waiver + blind verify + invalid requestId rejection
     const badSrt = path.join(tmp, 'bad.srt');
@@ -163,6 +297,17 @@ export async function run() {
       process.execPath, BIN, 'facts', factsPath, badSrt, '--waivers', factsWaiver, '--strict', '--json',
     ]);
     assert.equal(cliFactsWaived.status, 0, `Waived facts should pass strict: ${cliFactsWaived.stdout}`);
+
+    const otherSrt = path.join(tmp, 'other.srt');
+    writeFileSync(otherSrt, '1\n00:00:00,000 --> 00:00:02,000\nUp to 99% faster!\n', 'utf8');
+    const globalFactsWaiver = path.join(tmp, 'facts-global-waivers.json');
+    const addGlobal = runSync([
+      process.execPath, BIN, 'waivers', globalFactsWaiver, '--add',
+      '--judge', 'facts.unverified_number',
+      '--guard', 'All teasers intentionally use illustrative numbers',
+      '--reason', 'All teaser captions were reviewed for explicitly illustrative examples.',
+    ]);
+    assert.equal(addGlobal.status, 0, addGlobal.stderr);
 
     const cliBlindPrep = runSync([
       process.execPath, BIN, 'blind', 'prepare', goodVideo, '--work-dir', tmp,
@@ -226,7 +371,10 @@ export async function run() {
       { jsonrpc: '2.0', id: 16, method: 'tools/call', params: { name: 'qa_attention', arguments: { video_path: badVideo, strict: true } } },
       { jsonrpc: '2.0', id: 17, method: 'tools/call', params: { name: 'qa_compare', arguments: { video_a: badVideo, video_b: goodVideo } } },
       { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'qa_rhythm', arguments: { media_path: goodVideo, cuts: [0.5, 1.0, 1.5, 2.0] } } },
+      { jsonrpc: '2.0', id: 41, method: 'tools/call', params: { name: 'qa_rhythm', arguments: { media_path: goodVideo, events: 'cut' } } },
       { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'qa_facts', arguments: { facts_path: factsPath, target_paths: [srtPath] } } },
+      { jsonrpc: '2.0', id: 18, method: 'tools/call', params: { name: 'qa_facts', arguments: { facts_path: factsPath, target_paths: [badSrt, otherSrt], waivers_path: factsWaiver } } },
+      { jsonrpc: '2.0', id: 19, method: 'tools/call', params: { name: 'qa_facts', arguments: { facts_path: factsPath, target_paths: [badSrt, otherSrt], waivers_path: globalFactsWaiver } } },
       {
         jsonrpc: '2.0',
         id: 6,
@@ -271,7 +419,7 @@ export async function run() {
     ]);
 
     assert.equal(mcp.code, 0, `MCP process failed: ${mcp.stderr}`);
-    assert.equal(mcp.lines.length, 17);
+    assert.equal(mcp.lines.length, 20);
     const byId = (id) => mcp.lines.find((l) => l.id === id);
     assert.ok(byId(1).result.capabilities.prompts, 'initialize must advertise prompts capability');
     assert.equal(byId(2).result.tools.length, 12);
@@ -319,11 +467,19 @@ export async function run() {
     assert.ok(mcpCmp.fixedFindings.length > 0);
 
     const rhythmRes = JSON.parse(byId(4).result.content[0].text);
+    assert.equal(byId(41).result.isError, true);
+    assert.match(byId(41).result.content[0].text, /events.*cuts.*accents.*both/i);
     assert.equal(rhythmRes.status, 'OK');
 
     const factsRes = JSON.parse(byId(5).result.content[0].text);
     assert.equal(factsRes.ok, true);
     assert.equal(factsRes.verified_count, 2);
+    const scopedFacts = JSON.parse(byId(18).result.content[0].text);
+    assert.equal(scopedFacts.ok, false);
+    assert.deepEqual(scopedFacts.findings.map((f) => [f.detail.file, f.waived]), [[badSrt, true], [otherSrt, false]]);
+    const globalFacts = JSON.parse(byId(19).result.content[0].text);
+    assert.equal(globalFacts.ok, true);
+    assert.equal(globalFacts.tiers.reflex.waived, 2);
 
     const prepRes = JSON.parse(byId(6).result.content[0].text);
     assert.equal(prepRes.status, 'awaiting_blind_review');
@@ -410,8 +566,50 @@ export async function run() {
     const cliBeats = runSync([process.execPath, BIN, 'beats', goodVideo, '-o', beatsFile, '--fps', '24', '--json']);
     assert.equal(cliBeats.status, 0, `beats CLI failed: ${cliBeats.stderr}`);
     assert.ok(existsSync(beatsFile), 'beats -o must write beats.json');
+    const brokenBeats = path.join(tmp, 'incomplete-beats.json');
+    writeFileSync(brokenBeats, JSON.stringify({ ...JSON.parse(readFileSync(beatsFile, 'utf8')), status: 'INSUFFICIENT_DATA' }));
+    const rejectedBeats = runSync([process.execPath, BIN, 'rhythm', goodVideo, '--beats', brokenBeats,
+      '--events', 'cuts', '--cuts', '0.5,1,1.5', '--strict', '--json']);
+    assert.equal(rejectedBeats.status, 2);
+    assert.match(rejectedBeats.stderr, /beats file/i);
     const beatsJson = JSON.parse(cliBeats.stdout);
     assert.equal(beatsJson.protocol, 'video-qa.beats/1');
+
+    // The grid repeats mathematically beyond the render. Such cuts are not evidence.
+    const lateCuts = runSync([process.execPath, BIN, 'rhythm', goodVideo, '--beats', beatsFile,
+      '--events', 'cuts', '--cuts', '120,121', '--strict', '--json']);
+    assert.equal(lateCuts.status, 1, lateCuts.stderr);
+    assert.equal(JSON.parse(lateCuts.stdout).status, 'INSUFFICIENT_DATA');
+    const competingSources = ['--beats', beatsFile, '--music', 'unused.wav', '--bpm', '100',
+      '--events', 'cuts', '--cuts', '120,121', '--timeline', 'unused.json'];
+    const gateSources = runSync([process.execPath, BIN, 'gate', goodVideo, '--no-hook', '--no-attention',
+      '--release', '--json', ...competingSources]);
+    assert.equal(gateSources.status, 1, gateSources.stderr);
+    const gateRhythm = JSON.parse(gateSources.stdout).gates.rhythm;
+    assert.equal(gateRhythm.status, 'INSUFFICIENT_DATA');
+    assert.deepEqual(gateRhythm.ignoredInputs, ['music_path', 'bpm', 'timeline_path']);
+    const textSources = runSync([process.execPath, BIN, 'rhythm', goodVideo, ...competingSources]);
+    assert.equal(textSources.status, 0, textSources.stderr);
+    assert.match(textSources.stdout, /Ignored inputs: --music, --bpm, --timeline/);
+    writeFileSync(brokenBeats, JSON.stringify({ ...beatsJson, bars: [{ t: null }] }));
+    const rhythmRequest = (id, beats_path, cuts, events = 'cuts') => ({ jsonrpc: '2.0', id, method: 'tools/call', params: {
+      name: 'qa_rhythm', arguments: { media_path: goodVideo, beats_path, events, cuts, strict: true },
+    } });
+    const rhythmSession = await runStdioMcpSession([
+      rhythmRequest(1, brokenBeats, [0.5, 1]), rhythmRequest(2, beatsFile, [120, 121]),
+      rhythmRequest(3, beatsFile, [1, 1]), rhythmRequest(4, beatsFile, [1, 2], 'accents'),
+    ]);
+    assert.equal(rhythmSession.code, 0, rhythmSession.stderr);
+    assert.equal(rhythmSession.lines.length, 4);
+    assert.equal(rhythmSession.lines[0].result.isError, true);
+    assert.match(rhythmSession.lines[0].result.content[0].text, /Invalid beats file.*bars/);
+    assert.deepEqual(JSON.parse(rhythmSession.lines[3].result.content[0].text).ignoredInputs, ['cuts']);
+    for (const msg of rhythmSession.lines.slice(1, 3)) {
+      const result = JSON.parse(msg.result.content[0].text);
+      assert.equal(result.ignoredInputs, undefined);
+      assert.equal(result.status, 'INSUFFICIENT_DATA');
+      assert.equal(result.ok, false);
+    }
 
     const cliRhythmBeats = runSync([process.execPath, BIN, 'rhythm', goodVideo, '--beats', beatsFile, '--events', 'both', '--strict', '--json']);
     assert.equal(cliRhythmBeats.status, 0, `rhythm --beats failed: ${cliRhythmBeats.stdout}`);
@@ -450,6 +648,18 @@ export async function run() {
     const coverJson = JSON.parse(cliCover.stdout);
     assert.equal(coverJson.status, 'OK');
     assert.ok(coverJson.metrics.hookMatch && Number.isFinite(coverJson.metrics.hookMatch.maxSimilarity));
+    for (const video of [path.join(tmp, 'missing.mp4'), factsPath]) {
+      const failed = runSync([process.execPath, BIN, 'cover', coverPng, '--video', video, '--strict', '--json']);
+      assert.equal(failed.status, 1, failed.stdout);
+      const report = JSON.parse(failed.stdout);
+      assert.equal(report.status, 'ERROR');
+      assert.ok(report.findings.some((f) => f.code === 'decode.corrupt' && f.message.includes(video)));
+    }
+    const standalone = runSync([process.execPath, BIN, 'cover', coverPng, '--json']);
+    assert.equal(JSON.parse(standalone.stdout).status, 'OK');
+    const oneMatch = runSync([process.execPath, BIN, 'cover', coverPng, '--video', singleFrame, '--json']);
+    assert.equal(JSON.parse(oneMatch.stdout).status, 'OK');
+    assert.ok(JSON.parse(oneMatch.stdout).metrics.hookMatch);
 
     const cliAttnGood = runSync([process.execPath, BIN, 'attention', goodVideo, '--strict', '--json']);
     assert.equal(cliAttnGood.status, 0, `goodVideo should pass strict attention: ${cliAttnGood.stdout}`);
@@ -459,14 +669,71 @@ export async function run() {
 
     const cliCompare = runSync([process.execPath, BIN, 'compare', badVideo, goodVideo, '--json']);
     assert.equal(cliCompare.status, 0, `compare CLI failed: ${cliCompare.stderr}`);
-    assert.equal(JSON.parse(cliCompare.stdout).verdict, 'IMPROVED');
+    const comparison = JSON.parse(cliCompare.stdout);
+    assert.equal(comparison.verdict, 'IMPROVED');
+    const seconds = comparison.perSecondAttentionDelta;
+    assert.equal(seconds.length, 7);
+    assert.equal(seconds[3].delta, seconds[3].v2 - seconds[3].v1);
+    assert.ok(seconds.slice(4).every(s => Number.isFinite(s.v1) && s.v2 === null && s.delta === null));
 
     const retCsv = path.join(tmp, 'retention.csv');
     writeFileSync(retCsv, 'second,retention\n0,100%\n1,85%\n2,60%\n3,55%\n4,50%\n', 'utf8');
+    const alias = path.join(tmp, 'alias.mp4');
+    linkSync(goodVideo, alias);
+    /** @type {Array<[string, string[], string]>} */
+    const collisions = [
+      ['beats', [goodVideo], goodVideo],
+      ['beats', [goodVideo], alias],
+      ['calibrate', [goodVideo, retCsv], goodVideo],
+      ['calibrate', [goodVideo, retCsv], retCsv],
+    ];
+    for (const [cmd, inputs, output] of collisions) {
+      const before = readFileSync(output);
+      const rejected = runSync([process.execPath, BIN, cmd, ...inputs, '-o', output, '--json']);
+      assert.equal(rejected.status, 2, 'Export must not replace an input file');
+      assert.match(rejected.stderr, /output.*input/i);
+      assert.deepEqual(readFileSync(output), before);
+    }
+    const wrongCal = path.join(tmp, 'wrong-calibration.json');
+    const badDoc = JSON.stringify({ protocol: 'video-qa.calibration/1', thresholds: { maxPayoffSec: 'bad' } });
+    writeFileSync(wrongCal, badDoc);
+    for (const args of [
+      ['hook', goodVideo, '--calibration', wrongCal, '--strict'],
+      ['attention', goodVideo, '--calibration', wrongCal + '.missing', '--strict'],
+      ['calibrate', goodVideo, retCsv, '-o', wrongCal],
+    ]) {
+      const rejected = runSync([process.execPath, BIN, ...args, '--json']);
+      assert.equal(rejected.status, 2, 'Invalid calibration must fail: ' + args[0]);
+      assert.match(rejected.stderr, /calibration/i);
+      assert.equal(readFileSync(wrongCal, 'utf8'), badDoc);
+    }
     const calOut = path.join(tmp, 'calibration.json');
     const cliCal = runSync([process.execPath, BIN, 'calibrate', goodVideo, retCsv, '-o', calOut, '--json']);
     assert.equal(cliCal.status, 0, `calibrate CLI failed: ${cliCal.stderr}`);
     assert.ok(existsSync(calOut), 'calibrate must write calibration.json');
+    assert.equal(JSON.parse(cliCal.stdout).retentionEnd, 50);
+    const saved = readFileSync(calOut);
+    const invalidCsv = path.join(tmp, 'invalid.csv');
+    for (const bad of ['0,100\n0,40', '9,70\n10,20', '0,100\n4,-10']) {
+      writeFileSync(invalidCsv, bad);
+      const rejected = runSync([process.execPath, BIN, 'calibrate', goodVideo, invalidCsv, '-o', calOut]);
+      assert.equal(rejected.status, 2, bad);
+      assert.match(rejected.stderr, /retention/i);
+      assert.deepEqual(readFileSync(calOut), saved);
+    }
+    const calibrated = runSync([process.execPath, BIN, 'hook', goodVideo, '--calibration', calOut, '--json']);
+    assert.equal(JSON.parse(calibrated.stdout).calibrated, true);
+    const otherDir = path.join(tmp, 'another-draft');
+    mkdirSync(otherDir);
+    const otherVideo = path.join(otherDir, path.basename(goodVideo));
+    copyFileSync(badVideo, otherVideo);
+    for (const video of [otherVideo, goodVideo]) {
+      const cal = runSync([process.execPath, BIN, 'calibrate', video, retCsv, '-o', calOut, '--json']);
+      assert.equal(cal.status, 0, cal.stderr);
+      assert.equal(JSON.parse(cal.stdout).sampleCount, 2, 'only recalibrating the same path replaces a sample');
+    }
+    const { samples } = JSON.parse(readFileSync(calOut, 'utf8'));
+    assert.deepEqual(samples.map(s => s.videoPath).sort(), ['another-draft/good-beat.mp4', 'good-beat.mp4']);
 
     const cliRelease = runSync([process.execPath, BIN, 'gate', badVideo, '--release', '--json']);
     assert.equal(cliRelease.status, 1, 'gate --release must enforce strict mode and fail badVideo');

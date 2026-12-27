@@ -1,5 +1,5 @@
 // @ts-check
-import { ffmpegArgv, runAsync } from './proc.mjs';
+import { createFramePairReader, ffmpegArgv, runAsync } from './proc.mjs';
 import { probeMediaInfoAsync } from './media-scan.mjs';
 
 export const REFRAME_W = 160;
@@ -16,19 +16,21 @@ const r3 = (x) => Number(x.toFixed(3));
  * @param {{ w?: number, h?: number, fps?: number, minRetainedShare?: number }} [opts]
  */
 export function analyzeVerticalReframe(grayBuf, opts = {}) {
+  if ((opts.h ?? REFRAME_H) >= (opts.w ?? REFRAME_W)) {
+    return { checked: false, reason: 'already_portrait', findings: [] };
+  }
+  const analyzer = createReframeAnalyzer(opts);
+  analyzer.write(grayBuf);
+  return analyzer.finish();
+}
+
+/** @param {Parameters<typeof analyzeVerticalReframe>[1]} opts */
+function createReframeAnalyzer(opts) {
   const w = opts.w ?? REFRAME_W;
   const h = opts.h ?? REFRAME_H;
   const fps = opts.fps ?? REFRAME_FPS;
   const minRetainedShare = opts.minRetainedShare ?? 0.45;
-  if (h >= w) {
-    return { checked: false, reason: 'already_portrait', findings: [] };
-  }
-
   const frameSize = w * h;
-  const n = Math.floor(grayBuf.length / frameSize);
-  if (n < 2) {
-    return { checked: false, reason: 'INSUFFICIENT_FRAMES', findings: [] };
-  }
 
   const cropW = Math.max(8, Math.min(w, Math.round(h * (9 / 16))));
   const centerX0 = Math.floor((w - cropW) / 2);
@@ -41,9 +43,7 @@ export function analyzeVerticalReframe(grayBuf, opts = {}) {
   let worstSec = 0;
   let worstShare = 1;
 
-  for (let i = 1; i < n; i++) {
-    const curOff = i * frameSize;
-    const prevOff = (i - 1) * frameSize;
+  const reader = createFramePairReader(frameSize, (prev, frame, i) => {
     const colEnergy = new Float64Array(w);
     let totalEnergy = 0;
 
@@ -51,9 +51,9 @@ export function analyzeVerticalReframe(grayBuf, opts = {}) {
       const rOff = y * w;
       for (let x = 1; x < w; x++) {
         const p = rOff + x;
-        const cur = grayBuf[curOff + p];
-        const mDiff = Math.abs(cur - grayBuf[prevOff + p]);
-        const edge = Math.abs(cur - grayBuf[curOff + p - 1]) + Math.abs(cur - grayBuf[curOff + p - w]);
+        const cur = frame[p];
+        const mDiff = Math.abs(cur - prev[p]);
+        const edge = Math.abs(cur - frame[p - 1]) + Math.abs(cur - frame[p - w]);
         // Weight active motion higher than static background edges
         const e = (mDiff >= 10 ? mDiff * 2.5 : 0) + (edge >= 45 ? edge * 0.35 : 0);
         if (e > 0) {
@@ -63,7 +63,7 @@ export function analyzeVerticalReframe(grayBuf, opts = {}) {
       }
     }
 
-    if (totalEnergy <= 1e-6) continue;
+    if (totalEnergy <= 1e-6) return;
     let centerSum = 0;
     for (let x = centerX0; x < centerX1; x++) centerSum += colEnergy[x];
     const centerShare = centerSum / totalEnergy;
@@ -87,8 +87,18 @@ export function analyzeVerticalReframe(grayBuf, opts = {}) {
       bestCenterX: r3((bestStart + cropW / 2) / w),
       bestRetainedShare: r3(bestSum / totalEnergy),
     });
-  }
+  });
+  return {
+    write: reader.write,
+    get frames() { return reader.frames; },
+    finish: () => summarizeReframe(reader.frames, cropTrack, shares, worstSec, cropW / w, minRetainedShare),
+  };
+}
 
+function summarizeReframe(n, cropTrack, shares, worstSec, cropWidthRatio, minRetainedShare) {
+  if (n < 2) {
+    return { checked: false, reason: 'INSUFFICIENT_FRAMES', findings: [] };
+  }
   if (!shares.length) {
     return { checked: false, reason: 'no_salient_motion', findings: [] };
   }
@@ -109,7 +119,7 @@ export function analyzeVerticalReframe(grayBuf, opts = {}) {
 
   return {
     checked: true,
-    cropWidthRatio: r3(cropW / w),
+    cropWidthRatio: r3(cropWidthRatio),
     medianCenterRetainedShare: r3(medianCenterShare),
     avgDynamicPanRetainedShare: r3(avgBestShare),
     croppedFrameRatio: r3(croppedRatio),
@@ -132,14 +142,16 @@ export async function runReframeProbeAsync(videoPath, opts = {}) {
   if (info.height >= info.width) {
     return { status: 'OK', file: videoPath, checked: false, reason: 'already_portrait', findings: [] };
   }
+  const analyzer = createReframeAnalyzer(opts);
   const r = await runAsync([
     ...ffmpegArgv(), '-v', 'error', '-i', videoPath,
-    '-map', '0:v:0', '-vf', `fps=${REFRAME_FPS},scale=${REFRAME_W}:${REFRAME_H},format=gray`,
+    '-map', '0:v:0', '-vf', `fps=${REFRAME_FPS}:eof_action=pass,scale=${REFRAME_W}:${REFRAME_H},format=gray`,
     '-f', 'rawvideo', 'pipe:1',
-  ], { maxBuffer: 1 << 28 });
-  if (r.status !== 0 || !r.stdoutBuf.length) {
+  ], { onStdout: analyzer.write });
+  if (r.status !== 0 || !analyzer.frames || analyzer.write.pendingBytes()) {
     return { status: 'ERROR', file: videoPath, checked: false, findings: [{ code: 'decode.corrupt', at: null, message: 'Failed to decode video for reframe probe' }] };
   }
-  const res = analyzeVerticalReframe(r.stdoutBuf, { w: REFRAME_W, h: REFRAME_H, fps: REFRAME_FPS, ...opts });
-  return { status: 'OK', file: videoPath, ...res };
+  const res = analyzer.finish();
+  const status = res.reason === 'INSUFFICIENT_FRAMES' ? 'INSUFFICIENT_DATA' : 'OK';
+  return { status, file: videoPath, ...res };
 }

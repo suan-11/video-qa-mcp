@@ -1,7 +1,12 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { analyzeAttentionBuffers, ATTN_FPS, ATTN_H, ATTN_W } from '../src/lib/attention-probe.mjs';
-import { computeReadinessScore } from '../src/lib/compare.mjs';
+import { analyzeAttentionBuffers, createAttentionAnalyzer, ATTN_FPS, ATTN_H, ATTN_W } from '../src/lib/attention-probe.mjs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { compareVideosAsync, computeReadinessScore } from '../src/lib/compare.mjs';
+import { runCalibrationAsync } from '../src/lib/calibrate.mjs';
+import { ffmpegArgv, runAsync } from '../src/lib/proc.mjs';
 
 const FRAME_BYTES = ATTN_W * ATTN_H * 3;
 
@@ -15,6 +20,20 @@ function fillFrame(buf, i, r, g, b) {
 }
 
 export async function run() {
+  // Pipe boundaries can fall inside a pixel or anywhere between scene changes.
+  const rgb = Buffer.alloc(FRAME_BYTES * 11 + 2);
+  for (let i = 0; i < 11; i++) fillFrame(rgb, i, i * 20, 240 - i * 15, i % 2 ? 0 : 250);
+  const streamed = createAttentionAnalyzer({ hasAudio: true });
+  for (let i = 0; i < rgb.length; i += 65537) streamed.write(rgb.subarray(i, i + 65537));
+  const audioSamples = new Float32Array(20000).fill(0.05);
+  const result = streamed.finish(audioSamples);
+  assert.equal(result.duration, 2.75);
+  assert.equal(result.curve.length, 3);
+  const partial = analyzeAttentionBuffers(Buffer.alloc(FRAME_BYTES * 11));
+  assert.equal(partial.valleys[0].endSec, 2.75);
+  assert.equal(partial.valleys[0].durationSec, 2.75);
+  assert.deepEqual(result, analyzeAttentionBuffers(rgb, { hasAudio: true, audioSamples }));
+
   // 1. Static dark 6s video -> triggers attention.valley, ending.dead_tail, visual.dark_video
   const n = 6 * ATTN_FPS;
   const staticDark = Buffer.alloc(n * FRAME_BYTES);
@@ -69,4 +88,30 @@ export async function run() {
   });
   assert.ok(highReady >= 90, `Expected readiness >= 90, got ${highReady}`);
   assert.ok(lowReady <= 25, `Floor failure must cap readiness <= 25, got ${lowReady}`);
+
+  // A partial last second has real samples. A single frame cannot prove a fix.
+  const dir = mkdtempSync(path.join(tmpdir(), 'vqa-attention-'));
+  try {
+    const long = path.join(dir, 'partial.mp4');
+    const single = path.join(dir, 'single.mp4');
+    for (const [file, rate, count] of [[long, '20', '81'], [single, '120', '1']]) {
+      const gen = await runAsync([...ffmpegArgv(), '-v', 'error', '-f', 'lavfi', '-i',
+        'color=gray:s=160x90:r=' + rate, '-frames:v', count, file]);
+      assert.equal(gen.status, 0, gen.stderr);
+    }
+    const csv = path.join(dir, 'retention.csv');
+    writeFileSync(csv, '0,100\n4,92\n4.05,40');
+    const calibration = await runCalibrationAsync(long, csv, { save: false });
+    assert.equal(calibration.retentionEnd, 40);
+    assert.equal(calibration.topRealDrops[0].sec, 4);
+    const cmp = await compareVideosAsync(long, single);
+    assert.deepEqual(cmp.perSecondAttentionDelta.at(-1), { sec: 4, v1: 0, v2: null, delta: null });
+    assert.deepEqual(cmp.v2.incompleteProbes, ['motion', 'hook', 'attention']);
+    assert.equal(cmp.v2.tiers.floor, 0);
+    assert.ok(cmp.v1.codes.some(c => c.endsWith(':attention.valley')));
+    assert.ok(!cmp.fixedFindings.some(c => c.endsWith(':attention.valley')));
+    assert.equal(cmp.verdict, 'MIXED');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }

@@ -2,9 +2,9 @@
 import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import path from 'node:path';
-import { applyWaiversAndSummarize, isGatePassing } from './lib/tiers.mjs';
-import { loadAndAuditWaivers } from './lib/waivers.mjs';
-import { assessExpectations, checkLoopSeamAsync, classifyMediaFindings, scanVideoFullAsync } from './lib/media-scan.mjs';
+import { applyWaiversAndSummarize, isGatePassing, probePassed } from './lib/tiers.mjs';
+import { activeWaiversForTarget, loadAndAuditWaivers } from './lib/waivers.mjs';
+import { assessExpectations, checkLoopSeamAsync, classifyMediaFindings, incompleteVideoProbes, scanVideoFullAsync } from './lib/media-scan.mjs';
 import { runRhythmProbeAsync } from './lib/rhythm-probe.mjs';
 import { runBeatMapAsync } from './lib/beat-map.mjs';
 import { runHookProbeAsync } from './lib/hook-probe.mjs';
@@ -257,10 +257,63 @@ export const TOOLS = [
   },
 ];
 
+// CLI and stdio clients both dispatch here. A client may skip schema validation.
+function validateValue(key, value, spec) {
+  if (spec.enum && !spec.enum.includes(value)) {
+    throw new Error(`${key} must be one of: ${spec.enum.join(', ')}`);
+  }
+  const type = Array.isArray(value) ? 'array' : typeof value;
+  if (value === null || type !== spec.type) throw new Error(`${key} must be a ${spec.type}`);
+  if (type === 'array') {
+    if (value.length < (spec.minItems ?? 0)) throw new Error(`${key} requires at least ${spec.minItems} item(s)`);
+    value.forEach((item, i) => validateValue(`${key}[${i}]`, item, spec.items));
+  }
+  if (type === 'number' && (!Number.isFinite(value) || value < spec.minimum || value > spec.maximum)) {
+    throw new Error(`Invalid ${key}: expected a finite number` +
+      (spec.minimum != null ? ` >= ${spec.minimum}` : '') + (spec.maximum != null ? ` and <= ${spec.maximum}` : ''));
+  }
+  if (type === 'string' && /(_path|_paths\[\d+\]|^video_[ab]$|^work_dir$)/.test(key) && !value.trim()) {
+    throw new Error(`${key} must be a non-empty path`);
+  }
+}
+
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function validateToolArguments(name, args) {
+  if (!isRecord(args)) throw new Error('Tool arguments must be an object');
+  const schema = TOOLS.find((tool) => tool.name === name)?.inputSchema;
+  if (!schema) throw new Error(`Unknown tool: ${name}`);
+  for (const key of schema.required) {
+    if (args[key] === undefined) throw new Error(`Missing required argument: ${key}`);
+  }
+  for (const [key, value] of Object.entries(args)) {
+    if (value === undefined) continue;
+    if (!Object.hasOwn(schema.properties, key)) throw new Error(`Unknown argument for ${name}: ${key}`);
+    validateValue(key, value, schema.properties[key]);
+  }
+}
+
+// Preserve source precedence and make it visible even when the probe returns early.
+function ignoredRhythmInputs(args) {
+  const ignored = [];
+  if (args.beats_path) {
+    if (args.music_path) ignored.push('music_path');
+    if (args.bpm !== undefined) ignored.push('bpm');
+  }
+  if (args.events === 'accents' && args.cuts !== undefined) ignored.push('cuts');
+  if (args.timeline_path && (args.events === 'accents' || args.cuts !== undefined)) ignored.push('timeline_path');
+  return ignored;
+}
+
 function collectWaiverContext(waiversPath, fallbackDir, targetPaths) {
   const waiverPath = waiversPath ? path.resolve(waiversPath) : path.join(fallbackDir, '.video-qa', 'waivers.json');
   const waiverState = loadAndAuditWaivers(waiverPath, targetPaths);
   const waiverFindings = [];
+  if (waiversPath !== undefined && !waiverState.exists) {
+    waiverFindings.push({ code: 'waiver.invalid', at: null, message: `Waivers file not found: ${waiverPath}` });
+  }
   if (waiverState.parseError) {
     waiverFindings.push({ code: 'waiver.invalid', at: null, message: waiverState.parseError });
   }
@@ -306,6 +359,8 @@ export async function runQaVideo(args) {
     loop = await checkLoopSeamAsync(videoPath, 2.0, info);
     if (loop.checked && !loop.seamless) {
       loopFindings.push({ code: 'loop.seam_gap', at: 0, message: loop.message });
+    } else if (!loop.checked && info.hasVideo) {
+      loopFindings.push({ code: 'decode.corrupt', at: null, message: loop.message });
     }
   }
 
@@ -343,11 +398,14 @@ export async function runQaVideo(args) {
     waiverState.audit.activeRuleWaivers,
   );
   const strict = Boolean(args.strict);
-  const ok = isGatePassing(tiers, strict);
+  const incompleteProbes = incompleteVideoProbes(motion, safeZone, reframe);
+  const status = incompleteProbes.length ? 'INSUFFICIENT_DATA' : 'OK';
+  const ok = probePassed(status, tiers, strict);
 
   return {
     ok,
     strict,
+    ...(incompleteProbes.length ? { status, incompleteProbes, reason: `INSUFFICIENT_FRAMES (${incompleteProbes.join(', ')})` } : {}),
     file: videoPath,
     info: {
       width: scan.width,
@@ -374,6 +432,7 @@ export async function runQaVideo(args) {
 }
 
 export async function dispatchToolCall(name, args = {}) {
+  validateToolArguments(name, args);
   switch (name) {
     case 'qa_score':
       return await runAttentionScore(args);
@@ -395,7 +454,7 @@ export async function dispatchToolCall(name, args = {}) {
       const calPath = args.calibration_path
         ? path.resolve(args.calibration_path)
         : path.join(path.dirname(videoPath), '.video-qa', 'calibration.json');
-      const cal = loadCalibration(calPath);
+      const cal = loadCalibration(calPath, args.calibration_path !== undefined);
       const res = await runHookProbeAsync(videoPath, {
         ...(args.max_payoff_sec !== undefined
           ? { maxPayoffSec: Number(args.max_payoff_sec) }
@@ -410,14 +469,14 @@ export async function dispatchToolCall(name, args = {}) {
         waiverState.audit.activeRuleWaivers,
       );
       const strict = Boolean(args.strict);
-      return { ...res, ok: isGatePassing(tiers, strict), strict, ...(cal ? { calibrated: true } : {}), tiers, findings };
+      return { ...res, ok: probePassed(res.status, tiers, strict), strict, ...(cal ? { calibrated: true } : {}), tiers, findings };
     }
     case 'qa_attention': {
       const videoPath = path.resolve(args.video_path);
       const calPath = args.calibration_path
         ? path.resolve(args.calibration_path)
         : path.join(path.dirname(videoPath), '.video-qa', 'calibration.json');
-      const cal = loadCalibration(calPath);
+      const cal = loadCalibration(calPath, args.calibration_path !== undefined);
       const res = await runAttentionProbeAsync(videoPath, {
         ...(args.max_valley_sec !== undefined
           ? { maxValleySec: Number(args.max_valley_sec) }
@@ -434,7 +493,7 @@ export async function dispatchToolCall(name, args = {}) {
         waiverState.audit.activeRuleWaivers,
       );
       const strict = Boolean(args.strict);
-      return { ...res, ok: isGatePassing(tiers, strict), strict, ...(cal ? { calibrated: true } : {}), tiers, findings };
+      return { ...res, ok: probePassed(res.status, tiers, strict), strict, ...(cal ? { calibrated: true } : {}), tiers, findings };
     }
     case 'qa_cover': {
       const coverPath = path.resolve(args.cover_path);
@@ -450,7 +509,7 @@ export async function dispatchToolCall(name, args = {}) {
         waiverState.audit.activeRuleWaivers,
       );
       const strict = Boolean(args.strict);
-      return { ...res, ok: isGatePassing(tiers, strict), strict, tiers, findings };
+      return { ...res, ok: probePassed(res.status, tiers, strict), strict, tiers, findings };
     }
     case 'qa_compare': {
       return await compareVideosAsync(path.resolve(args.video_a), path.resolve(args.video_b), {
@@ -482,20 +541,24 @@ export async function dispatchToolCall(name, args = {}) {
         waiverState.audit.activeRuleWaivers,
       );
       const strict = Boolean(args.strict);
-      if (res.status !== 'OK') {
-        return { ok: !strict && tiers.floor.active === 0, strict, ...res, tiers, findings };
-      }
-      return { ok: isGatePassing(tiers, strict), strict, ...res, tiers, findings };
+      const ignoredInputs = ignoredRhythmInputs(args);
+      return {
+        ...res, ok: probePassed(res.status, tiers, strict), strict, tiers, findings,
+        ...(ignoredInputs.length ? { ignoredInputs } : {}),
+      };
     }
     case 'qa_facts': {
       const factsPath = path.resolve(args.facts_path);
       const targetPaths = (args.target_paths || []).map((p) => path.resolve(p));
       const res = verifyFactsAgainstFiles(factsPath, targetPaths);
-      const { waiverState, waiverFindings } = collectWaiverContext(args.waivers_path, path.dirname(factsPath), targetPaths);
+      const { waiverState, waiverFindings } = collectWaiverContext(args.waivers_path, path.dirname(factsPath));
+      const globalWaivers = activeWaiversForTarget(waiverState.audit, null);
+      const byFile = new Map(targetPaths.map((file) => [file, activeWaiversForTarget(waiverState.audit, file)]));
       const { findings, tiers } = applyWaiversAndSummarize(
         [...(res.findings ?? []), ...waiverFindings],
-        waiverState.audit.activeJudges,
-        waiverState.audit.activeRuleWaivers,
+        undefined,
+        null,
+        (finding) => byFile.get(finding.detail?.file) ?? globalWaivers,
       );
       const strict = args.strict ?? true;
       return { ok: isGatePassing(tiers, Boolean(strict)), strict: Boolean(strict), ...res, tiers, findings };
@@ -549,8 +612,16 @@ export function startMcpServer() {
       return;
     }
 
-    if (req.id === undefined || req.id === null) {
-      return; // JSON-RPC notification
+    const validId = typeof req?.id === 'string' || Number.isInteger(req?.id);
+    if (!isRecord(req) || req.jsonrpc !== '2.0' || typeof req.method !== 'string' ||
+        (req.id !== undefined && !validId)) {
+      send({ jsonrpc: '2.0', id: validId ? req.id : null, error: { code: -32600, message: 'Invalid Request' } });
+      return;
+    }
+    if (req.id === undefined) return; // notification
+    if (req.params !== undefined && !isRecord(req.params)) {
+      send({ jsonrpc: '2.0', id: req.id, error: { code: -32602, message: 'Expected an object for params' } });
+      return;
     }
 
     try {
@@ -580,7 +651,7 @@ export function startMcpServer() {
         }
       } else if (req.method === 'tools/call') {
         const { name, arguments: args } = req.params ?? {};
-        const data = await dispatchToolCall(name, args ?? {});
+        const data = await dispatchToolCall(name, args);
         /** @type {Array<{ type: 'text', text: string } | { type: 'image', mimeType: 'image/jpeg', data: string }>} */
         const content = [{ type: 'text', text: JSON.stringify(data) }];
         if (

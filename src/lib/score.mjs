@@ -17,6 +17,33 @@ async function readJson(file) {
   return JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
 }
 
+function isFraction(value) {
+  return Number.isFinite(value) && value >= 0 && value <= 1;
+}
+
+function validateFocus(focus, location) {
+  // Event rectangles can extend past the frame. The pixel sampler clips them.
+  if (focus != null && (!['x', 'y', 'w', 'h'].every(key => Number.isFinite(focus[key]))
+    || focus.w <= 0 || focus.h <= 0)) {
+    throw new Error(`Invalid focus rectangle at attention ${location}`);
+  }
+}
+
+function validateSample(row, i) {
+  if (!row || !Number.isFinite(row.t) || !Number.isFinite(row.strength) || row.strength < 0) {
+    throw new Error(`Expected a finite timestamp and non-negative strength at attention sample ${i}`);
+  }
+  for (const key of ['concentration', 'focusShare']) {
+    if (row[key] != null && !isFraction(row[key])) {
+      throw new Error(`Invalid ${key} at attention sample ${i}: expected a number in [0, 1] or null`);
+    }
+  }
+  if (row.hotspot != null && (!isFraction(row.hotspot.x) || !isFraction(row.hotspot.y))) {
+    throw new Error(`Invalid hotspot at attention sample ${i}: expected normalized x and y`);
+  }
+  validateFocus(row.focus, `sample ${i}`);
+}
+
 function normalizeEvents(doc) {
   const rows = Array.isArray(doc) ? doc : doc?.events ?? doc?.blocks;
   if (!Array.isArray(rows)) throw new Error('Expected a rhythm block array, or an object with events or blocks');
@@ -33,9 +60,7 @@ function normalizeEvents(doc) {
       }
     }
     const focus = row.focus ?? null;
-    if (focus && (!['x', 'y', 'w', 'h'].every((key) => Number.isFinite(focus[key])) || focus.w <= 0 || focus.h <= 0)) {
-      throw new Error(`Invalid focus rectangle at attention event ${i}`);
-    }
+    validateFocus(focus, `event ${i}`);
     return { start, end, role, intensity: row.intensity, info_density: row.info_density, focus };
   });
 }
@@ -129,7 +154,7 @@ export function scoreAttention(report) {
 /** Score a rendered video or an existing ai-anim attention.json report. */
 export async function runAttentionScore(args) {
   const file = path.resolve(args.input_path);
-  const eventsFile = args.events_path ? await readJson(path.resolve(args.events_path)) : null;
+  const eventsFile = args.events_path === undefined ? undefined : await readJson(path.resolve(args.events_path));
   const isReport = path.extname(file).toLowerCase() === '.json';
   const input = isReport ? await readJson(file) : null;
   if (isReport && (!input || typeof input !== 'object' || Array.isArray(input))) {
@@ -137,13 +162,11 @@ export async function runAttentionScore(args) {
   }
   const profile = args.profile ?? input?.profile ?? eventsFile?.profile ?? 'bit';
   if (profile !== 'bit' && profile !== 'aigen') throw new Error('Attention profile must be bit or aigen');
-  const events = normalizeEvents(eventsFile ?? input?.events ?? []);
+  // An explicit JSON null is malformed and must not revive the embedded timeline.
+  const events = normalizeEvents(eventsFile === undefined ? input?.events ?? [] : eventsFile);
   const report = isReport ? { ...input, events, profile } : await measureVideo(file, events, profile);
-  if (!Array.isArray(report.samples) || report.samples.some((row) => !row || typeof row !== 'object'
-    || !Number.isFinite(row.t) || !Number.isFinite(row.strength) || row.strength < 0
-    || (row.concentration != null && (!Number.isFinite(row.concentration) || row.concentration < 0 || row.concentration > 1)))) {
-    throw new Error('Expected attention samples with a finite timestamp, strength and concentration or null');
-  }
+  if (!Array.isArray(report.samples)) throw new Error('Expected an array of attention samples');
+  report.samples.forEach(validateSample);
   const scores = scoreAttention(report);
   const strict = Boolean(args.strict);
   return { schema: 'video-qa.score/v1', file, profile, duration: report.duration,
