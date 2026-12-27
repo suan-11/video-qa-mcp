@@ -16,8 +16,9 @@ class ReleasePackTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="promo test ")
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        # The builder derives all paths from __file__. Only run a private copy.
+        # Match the builder's resolved __file__ when the temp directory has an alias.
+        self.root = Path(tmp.name).resolve()
+        # Only run a private copy.
         self.script = self.root / "build_release_pack.py"
         shutil.copyfile(Path(__file__).with_name(self.script.name), self.script)
         (self.root / "video-qa-mcp-v0.5.0-promo.mp4").write_bytes(b"new video")

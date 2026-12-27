@@ -1,7 +1,7 @@
 // @ts-check
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, createReadStream, existsSync } from 'node:fs';
-import { copyFile, mkdir, readdir, readFile } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, readFile, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -291,19 +291,27 @@ export async function verifyBlindReview(opts) {
   return sealBlindReview(jobDir, job, opts);
 }
 
-function assertCandidatePathInside(jobDir, candidatePath, label = 'Candidate') {
+async function resolveCandidatePath(jobDir, candidatePath, label = 'Candidate', missingMessage = `${label} missing`) {
   if (typeof candidatePath !== 'string' || !candidatePath.trim()) {
     throw new Error(`${label} path is required`);
   }
-  const reviewDir = path.resolve(jobDir);
   const candidate = path.resolve(candidatePath);
-  if (path.dirname(candidate) !== reviewDir) {
-    throw new Error(`${label} path must remain inside the review directory`);
-  }
+  const outside = `${label} path must remain inside the review directory`;
+  const reviewDir = await realpath(jobDir);
+  // The API and CLI may reach the review directory through different aliases.
+  if (await realpath(path.dirname(candidate)).catch((err) => {
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') throw new Error(outside);
+    throw err;
+  }) !== reviewDir) throw new Error(outside);
   if (!/^candidate(?:\..+)?$/i.test(path.basename(candidate))) {
     throw new Error(`${label} path must point to the sealed candidate file`);
   }
-  return candidate;
+  const resolved = await realpath(candidate).catch((err) => {
+    if (err.code === 'ENOENT') throw new Error(missingMessage);
+    throw err;
+  });
+  if (path.dirname(resolved) !== reviewDir) throw new Error(outside);
+  return resolved;
 }
 
 async function validateCandidate(jobDir, job, requestId) {
@@ -313,13 +321,11 @@ async function validateCandidate(jobDir, job, requestId) {
   if (job.mode === 'external' && (typeof job.peer?.id !== 'string' || !job.peer.id.trim())) throw new Error('Invalid external reviewer');
   if (!(Number.isFinite(job.duration) && job.duration > 0)) throw new Error('Invalid review duration');
   // Verify candidate integrity
-  const candidatePath = assertCandidatePathInside(jobDir, job.candidatePath);
-  if (typeof job.sourceVideo === 'string' && path.resolve(job.sourceVideo) === candidatePath) {
-    throw new Error('Candidate path cannot point to the source video');
-  }
-  if (!existsSync(candidatePath)) {
-    throw new Error('Candidate video missing from review directory');
-  }
+  const candidatePath = await resolveCandidatePath(jobDir, job.candidatePath, 'Candidate', 'Candidate video missing from review directory');
+  if (typeof job.sourceVideo === 'string' && await realpath(job.sourceVideo).catch((err) => {
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null;
+    throw err;
+  }) === candidatePath) throw new Error('Candidate path cannot point to the source video');
   const currentHash = await sha256File(candidatePath);
   if (currentHash !== job.sha256) {
     throw new Error(`Candidate SHA-256 mismatch (expected ${job.sha256}, got ${currentHash})`);
@@ -548,10 +554,9 @@ async function validateComparison(job, requestId, jobDir) {
   for (const slot of ['X', 'Y']) {
     const entry = job.sealed[slot];
     if (!(Number.isFinite(entry.duration) && entry.duration > 0)) throw new Error(`Invalid candidate ${slot} duration`);
-    const candidatePath = assertCandidatePathInside(path.join(jobDir, slot), entry.candidatePath, `Candidate ${slot}`);
+    const candidatePath = await resolveCandidatePath(path.join(jobDir, slot), entry.candidatePath, `Candidate ${slot}`);
     if (candidatePaths.has(candidatePath)) throw new Error('Comparison candidates must use distinct files');
     candidatePaths.add(candidatePath);
-    if (!existsSync(candidatePath)) throw new Error(`Candidate ${slot} missing`);
     if (typeof entry.source !== 'string' || !existsSync(entry.source)) throw new Error(`Source ${slot} missing`);
     const sourceHash = await sha256File(entry.source);
     if (sourceHash !== entry.sha256) throw new Error(`Source ${slot} SHA-256 mismatch`);

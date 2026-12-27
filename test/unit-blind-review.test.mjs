@@ -1,6 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -26,9 +26,14 @@ async function waitForFile(file) {
 }
 
 export async function run() {
-  const tmp = await mkdtemp(path.join(tmpdir(), 'video-qa-blind-'));
+  const sandbox = await mkdtemp(path.join(tmpdir(), 'video-qa-blind-'));
+  const work = path.join(sandbox, 'work');
+  const tmp = path.join(sandbox, 'work-alias');
   const oldHarness = process.env.VIDEO_QA_HARNESS_DIR;
   try {
+    await mkdir(work);
+    // Prepare through an alias, then use the same directory as the CLI's cwd.
+    await symlink(work, tmp, process.platform === 'win32' ? 'junction' : 'dir');
     const video = path.join(tmp, 'video.mp4');
     const gen = await runAsync([...ffmpegArgv(), '-v', 'error', '-f', 'lavfi', '-i', 'color=blue:s=160x90:r=24:d=1', '-pix_fmt', 'yuv420p', video]);
     assert.equal(gen.status, 0, gen.stderr);
@@ -39,8 +44,9 @@ export async function run() {
     const checkStatus = async (requestId, expected, exitCode, strict = true) => {
       const args = [process.execPath, cli, 'blind', 'status', requestId, '--json'];
       if (strict) args.push('--strict');
-      const res = await runAsync(args, { cwd: tmp });
-      assert.equal(JSON.parse(res.stdout).status, expected, res.stderr);
+      const res = await runAsync(args, { cwd: work });
+      const status = JSON.parse(res.stdout);
+      assert.equal(status.status, expected, status.reason || res.stderr);
       assert.equal(res.status, exitCode, 'blind status for ' + expected);
     };
     await checkStatus('missing', 'not_found', 0, false);
@@ -54,7 +60,7 @@ export async function run() {
     await checkStatus(input.requestId, 'awaiting_blind_review', 1);
     await assert.rejects(prepareCompareBlindReview(compare), /already exists/);
     const verification = { ...input, blind_report: report, checks };
-    assert.equal((await verifyBlindReview(verification)).status, 'pass');
+    assert.equal((await verifyBlindReview({ ...verification, work_dir: work })).status, 'pass');
     await checkStatus(input.requestId, 'pass', 0);
     const resultPath = path.join(dir, 'result.json');
     const saved = await json(resultPath);
@@ -66,6 +72,16 @@ export async function run() {
     assert.equal((await query(input.requestId)).status, 'invalidated');
     await assert.rejects(verifyBlindReview(verification), /Candidate path/);
     await writeJson(jobPath, job);
+    const movedCandidate = path.join(dir, 'moved-video.mp4');
+    await rename(job.candidatePath, movedCandidate);
+    await assert.rejects(verifyBlindReview(verification), /Candidate video missing/);
+    if (process.platform !== 'win32') {
+      // The source has the same hash, so validation must reject the link itself.
+      await symlink(video, job.candidatePath);
+      await assert.rejects(verifyBlindReview(verification), /Candidate path must remain inside/);
+      await rm(job.candidatePath);
+    }
+    await rename(movedCandidate, job.candidatePath);
     await writeJson(resultPath, { ...saved, sealId: undefined, blind: { ...saved.blind, sealId: undefined } });
     assert.equal((await query(input.requestId)).status, 'invalidated');
     await writeFile(resultPath, '{oops');
@@ -114,7 +130,7 @@ export async function run() {
     await assert.rejects(verifyCompareBlindReview({ ...pair, comparison_report: { winner: 'X', rationale: 'More readable.' } }), /Candidate Y path/);
     await writeJson(cmpJobPath, cmpJob);
     const cmpVerify = { ...pair, comparison_report: { winner: 'X', rationale: 'More readable.' } };
-    assert.equal((await verifyCompareBlindReview(cmpVerify)).winner, 'B');
+    assert.equal((await verifyCompareBlindReview({ ...cmpVerify, work_dir: work })).winner, 'B');
     assert.equal((await query(pair.requestId)).status, 'completed');
     await checkStatus(pair.requestId, 'completed', 0);
     await writeJson(cmpJobPath, { ...cmpJob, protocol: 'invalid' });
@@ -185,6 +201,6 @@ export async function run() {
   } finally {
     if (oldHarness === undefined) delete process.env.VIDEO_QA_HARNESS_DIR;
     else process.env.VIDEO_QA_HARNESS_DIR = oldHarness;
-    await rm(tmp, { recursive: true, force: true });
+    await rm(sandbox, { recursive: true, force: true });
   }
 }
