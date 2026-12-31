@@ -92,7 +92,7 @@ export const TOOLS = [
   },
   {
     name: 'qa_hook',
-    description: 'Check opening 0-3s hook: late payoff, dark text/title card, black flash, freeze, dim/silent open, hookScore.',
+    description: 'Check opening 0-3s hook: late payoff, dark text/title card, small/overloaded opening text, black flash, freeze, dim/silent open, hookScore.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -102,6 +102,8 @@ export const TOOLS = [
         max_payoff_sec: { type: 'number', minimum: 0.1, default: 1.0 },
         text_card_min_sec: { type: 'number', minimum: 0.1, default: 0.6 },
         freeze_min_sec: { type: 'number', minimum: 0.2, default: 0.8 },
+        min_text_pct: { type: 'number', minimum: 0.5, maximum: 20, default: 2.5 },
+        max_text_lines: { type: 'number', minimum: 1, default: 10 },
         calibration_path: { type: 'string' },
         waivers_path: { type: 'string' },
         strict: { type: 'boolean', default: false },
@@ -246,6 +248,7 @@ export const TOOLS = [
         work_dir: { type: 'string' },
         requestId: { type: 'string' },
         blind_report: { type: 'object' },
+        feed_verdict: { type: 'object' },
         panel_reports: { type: 'array', items: { type: 'object' } },
         comparison_report: { type: 'object' },
         script_or_brief_path: { type: 'string' },
@@ -461,6 +464,8 @@ export async function dispatchToolCall(name, args = {}) {
           : (cal?.thresholds?.maxPayoffSec !== undefined ? { maxPayoffSec: Number(cal.thresholds.maxPayoffSec) } : {})),
         ...(args.text_card_min_sec !== undefined ? { textCardMinSec: Number(args.text_card_min_sec) } : {}),
         ...(args.freeze_min_sec !== undefined ? { freezeMinSec: Number(args.freeze_min_sec) } : {}),
+        ...(args.min_text_pct !== undefined ? { minTextPct: Number(args.min_text_pct) } : {}),
+        ...(args.max_text_lines !== undefined ? { maxTextLines: Number(args.max_text_lines) } : {}),
       });
       const { waiverState, waiverFindings } = collectWaiverContext(args.waivers_path, path.dirname(videoPath), [videoPath]);
       const { findings, tiers } = applyWaiversAndSummarize(

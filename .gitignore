@@ -1,11 +1,15 @@
 node_modules/
 .video-qa/
+**/.video-qa/
 *.mp4
+!test/fixtures/*.mp4
 *.mov
 *.mkv
 *.webm
 *.wav
 *.mp3
+promo/vo_clips/*_????????.mp3
+promo/assets/
 *.jpg
 *.png
 !examples/

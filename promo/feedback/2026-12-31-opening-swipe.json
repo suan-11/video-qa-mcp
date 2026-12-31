@@ -1,0 +1,26 @@
+{
+  "schema": "video-qa.human-feedback/1",
+  "recordedAt": "2026-12-31T23:05:00+08:00",
+  "videoPath": "promo/video-qa-mcp-v0.5.0-promo.mp4",
+  "sha256": "bd71a91b8832d8fb4c17131c0dd4fcb109172665d65b95bc4e89d8afc9739cb8",
+  "signal": "opening_swipe_risk",
+  "summary": "Real viewer feedback reported wanting to swipe away during the opening 0-3s despite machine checks passing.",
+  "verbatim_note": "有人说开头还是想划走",
+  "baseline_machine_scores": {
+    "version": "0.5.0",
+    "hookScore": 100,
+    "hookFindings": [],
+    "blind_hook_scores": {
+      "general": 8.0,
+      "tech_dev": 7.6
+    },
+    "blind_predicted_drop_off_sec": [null, 28]
+  },
+  "root_causes": [
+    "Light-theme dashboard/slide layout bypassed dark-only hook.text_card check.",
+    "Opening 0-3s stacked 19 tiny text lines (< 2.5% frame height, smallest 1.3%) unreadable in a 360px phone feed.",
+    "Full-video blind reviewers saw later dogfooding proof (32s) and rationalized the weak opening instead of making an isolated 0-3s stay/swipe decision."
+  ],
+  "regression_fixture": "test/fixtures/promo-v050-opening.mp4",
+  "expected_new_findings": ["hook.small_text", "hook.text_overload"]
+}

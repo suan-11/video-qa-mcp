@@ -87,11 +87,11 @@ export async function listExternalHarnesses() {
   return list.sort((a, b) => a.id.localeCompare(b.id));
 }
 
-async function generateFrameStripAsync(videoPath, outPath, { duration, cols, rows, windowSec }) {
+async function generateFrameStripAsync(videoPath, outPath, { duration, cols, rows, windowSec, tileWidth = 320 }) {
   const count = cols * rows;
   const span = Math.max(0.2, windowSec ? Math.min(duration, windowSec) : duration);
   const fpsExpr = (count / span).toFixed(4);
-  const vf = `fps=${fpsExpr},scale=320:-1,tile=${cols}x${rows}`;
+  const vf = `fps=${fpsExpr},scale=${tileWidth}:-1,tile=${cols}x${rows}`;
   const args = [
     ...ffmpegArgv(), '-y', '-v', 'error',
     ...(windowSec ? ['-t', span.toFixed(3)] : []),
@@ -143,6 +143,35 @@ function validateScorecard(sc) {
     takeaway: typeof sc.takeaway === 'string' ? sc.takeaway.trim() : '',
     share_target: typeof sc.share_target === 'string' ? sc.share_target.trim() : '',
     comment_trigger: typeof sc.comment_trigger === 'string' ? sc.comment_trigger.trim() : '',
+  };
+}
+
+function validateFeedVerdict(fv, job) {
+  if (!fv || typeof fv !== 'object') return null;
+  if (!['stay', 'swipe'].includes(fv.decision)) {
+    throw new Error('feed_verdict.decision must be "stay" or "swipe"');
+  }
+  const swipeAt = fv.swipe_at_sec === null || fv.swipe_at_sec === undefined ? null : Number(fv.swipe_at_sec);
+  if (swipeAt !== null && (!Number.isFinite(swipeAt) || swipeAt < 0 || swipeAt > job.duration)) {
+    throw new Error(`feed_verdict.swipe_at_sec must be null or in [0, ${job.duration}]`);
+  }
+  if (fv.decision === 'swipe' && swipeAt === null) {
+    throw new Error('feed_verdict.swipe_at_sec is required when decision is "swipe"');
+  }
+  if (typeof fv.reason !== 'string' || !fv.reason.trim()) {
+    throw new Error('feed_verdict.reason must be a non-empty string');
+  }
+  if (fv.readable_text !== undefined && !Array.isArray(fv.readable_text)) {
+    throw new Error('feed_verdict.readable_text must be an array of strings');
+  }
+  const readableText = Array.isArray(fv.readable_text)
+    ? fv.readable_text.map((s) => String(s).trim()).filter(Boolean)
+    : [];
+  return {
+    decision: fv.decision,
+    swipe_at_sec: swipeAt === null ? null : Number(swipeAt.toFixed(2)),
+    reason: fv.reason.trim(),
+    readable_text: readableText,
   };
 }
 
@@ -221,15 +250,23 @@ export async function prepareBlindReview(opts) {
 
   // Zero-config "pack" mode for host subagent blind review
   const openingPath = path.join(jobDir, 'opening_0_3s.jpg');
+  const feedPath = path.join(jobDir, 'feed_0_3s.jpg');
   const contactPath = path.join(jobDir, 'contact_sheet.jpg');
   const audioProfilePath = path.join(jobDir, 'audio_profile.jpg');
   const proxyVideoPath = path.join(jobDir, 'proxy_lowres.mp4');
-  const [openingTimestamps, contactTimestamps, hasAudioProfile, hasProxyVideo] = await Promise.all([
+  const [openingTimestamps, feedTimestamps, contactTimestamps, hasAudioProfile, hasProxyVideo] = await Promise.all([
     generateFrameStripAsync(candidatePath, openingPath, {
       duration: info.duration,
       cols: 6,
       rows: 1,
       windowSec: 3.0,
+    }),
+    generateFrameStripAsync(candidatePath, feedPath, {
+      duration: info.duration,
+      cols: 2,
+      rows: 3,
+      windowSec: 3.0,
+      tileWidth: 360,
     }),
     generateFrameStripAsync(candidatePath, contactPath, {
       duration: info.duration,
@@ -243,6 +280,7 @@ export async function prepareBlindReview(opts) {
 
   job.artifacts = {
     opening_0_3s: { path: openingPath, timestamps_sec: openingTimestamps },
+    feed_0_3s: { path: feedPath, timestamps_sec: feedTimestamps, width_px: 360 },
     contact_sheet: { path: contactPath, timestamps_sec: contactTimestamps },
     ...(hasAudioProfile ? { audio_profile: { path: audioProfilePath, kind: 'waveform_960x180' } } : {}),
     ...(hasProxyVideo ? { proxy_video: { path: proxyVideoPath, kind: '480p_15fps_proxy' } } : {}),
@@ -256,13 +294,15 @@ export async function prepareBlindReview(opts) {
   const blindInstructions = [
     `You are an independent BLIND reviewer for an anonymous video (${job.duration}s, audio=${job.hasAudio ? 'yes' : 'no'}).`,
     personaBlock,
-    `Inspect ONLY the anonymous artifacts below without reading project scripts, briefs, or source code:`,
+    `REQUIRED feed-scroller check (separate isolated reviewer): spawn \`video-feed-scroller\` with ONLY the 360px phone-feed opening strip ${feedPath} (NO contact_sheet, NO script, NO FACTS.md). It must choose stay vs swipe and return feed_verdict: { decision: "stay"|"swipe", swipe_at_sec: number|null, reason: string, readable_text: string[] }. A "swipe" decision forces overall verify status to "revise".`,
+    `Full blind reviewer inspects ONLY the anonymous artifacts below without reading project scripts, briefs, or source code:`,
     `1. Opening 0-3s strip: ${openingPath} (timestamps: ${openingTimestamps.join(', ')}s)`,
-    `2. Full contact sheet (4x3): ${contactPath} (timestamps: ${contactTimestamps.join(', ')}s)`,
-    ...(hasAudioProfile ? [`3. Audio waveform/dynamics profile: ${audioProfilePath}`] : []),
-    ...(hasProxyVideo ? [`4. Low-res proxy video (with audio & motion): ${proxyVideoPath}`] : []),
+    `2. Phone-feed 360px opening strip: ${feedPath} (timestamps: ${feedTimestamps.join(', ')}s)`,
+    `3. Full contact sheet (4x3): ${contactPath} (timestamps: ${contactTimestamps.join(', ')}s)`,
+    ...(hasAudioProfile ? [`4. Audio waveform/dynamics profile: ${audioProfilePath}`] : []),
+    ...(hasProxyVideo ? [`5. Low-res proxy video (with audio & motion): ${proxyVideoPath}`] : []),
     `Return blind_report JSON: { impression: string, hook_clarity: string, observations: [{ second: number, observation: string }], scorecard?: { hook_score: 0..10, drop_off_sec: number|null, takeaway: string, share_target: string, comment_trigger: string } }`,
-    `Then call review_blind(action="verify", requestId="${requestId}", work_dir="${workDir}", blind_report=..., checks=...) with script/brief/facts.`,
+    `Then call review_blind(action="verify", requestId="${requestId}", work_dir="${workDir}", blind_report=..., feed_verdict=..., checks=...) with script/brief/facts.`,
   ].join('\n');
 
   return {
@@ -388,6 +428,10 @@ export async function sealBlindReview(jobDir, job, opts, external = false) {
   await validateCandidate(jobDir, job, requestId);
   const blind = opts.blind_report;
   const normalizedScorecard = validateBlindReport(blind, job);
+  const rawFeedVerdict = opts.feed_verdict !== undefined ? opts.feed_verdict : blind.feed_verdict;
+  const normalizedFeedVerdict = rawFeedVerdict !== undefined && rawFeedVerdict !== null
+    ? validateFeedVerdict(rawFeedVerdict, job)
+    : null;
   const verification = external && opts.checks === undefined ? null : validateChecks(opts.checks);
   let panelSummary = null;
   if (Array.isArray(opts.panel_reports) && opts.panel_reports.length > 0) {
@@ -422,6 +466,7 @@ export async function sealBlindReview(jobDir, job, opts, external = false) {
     sealId,
     sealedAt: new Date().toISOString(),
     ...(normalizedScorecard ? { scorecard: normalizedScorecard } : {}),
+    ...(normalizedFeedVerdict ? { feed_verdict: normalizedFeedVerdict } : {}),
     ...(Array.isArray(opts.panel_reports) ? { panel_reports: opts.panel_reports } : {}),
   };
   if (!verification) {
@@ -429,16 +474,18 @@ export async function sealBlindReview(jobDir, job, opts, external = false) {
     return { requestId, status: 'blind_sealed_awaiting_verify' };
   }
   const { overall, normalizedChecks } = verification;
+  const finalStatus = normalizedFeedVerdict?.decision === 'swipe' ? 'revise' : overall;
   const result = {
     protocol: job.protocol,
     requestId,
-    status: overall,
+    status: finalStatus,
     sealId,
     ...(external ? { reviewer: job.peer.id, blind: sealedBlind } : {}),
     sha256: job.sha256,
     script_or_brief_path: opts.script_or_brief_path ?? null,
     facts_path: opts.facts_path ?? null,
     ...(normalizedScorecard ? { scorecard: normalizedScorecard } : {}),
+    ...(normalizedFeedVerdict ? { feed_verdict: normalizedFeedVerdict } : {}),
     ...(panelSummary ? { panelSummary } : {}),
     checks: normalizedChecks,
     verifiedAt: new Date().toISOString(),
@@ -696,7 +743,10 @@ export async function getBlindReviewStatus(opts) {
     }
     try {
       validateBlindReport(blind, job);
-      if (validateChecks(result.checks).overall !== result.status) return invalidated('Review status does not match its checks');
+      const rawFeed = result.feed_verdict !== undefined ? result.feed_verdict : blind.feed_verdict;
+      const checkedFeed = rawFeed !== undefined && rawFeed !== null ? validateFeedVerdict(rawFeed, job) : null;
+      const expectedStatus = checkedFeed?.decision === 'swipe' ? 'revise' : validateChecks(result.checks).overall;
+      if (expectedStatus !== result.status) return invalidated('Review status does not match its checks');
     } catch (err) { return invalidated(err.message); }
     if (result.reviewer || !Object.hasOwn(result, 'blind')) return result;
     const { blind: _blind, ...summary } = result;
@@ -738,11 +788,11 @@ export async function getBlindReviewStatus(opts) {
 
 /**
  * Read anonymous blind review JPEG artifacts as MCP image content blocks.
- * @param {{ opening_0_3s?: { path?: string }, contact_sheet?: { path?: string } } | null | undefined} artifacts
+ * @param {{ opening_0_3s?: { path?: string }, contact_sheet?: { path?: string }, feed_0_3s?: { path?: string } } | null | undefined} artifacts
  * @returns {Promise<Array<{ type: 'image', mimeType: 'image/jpeg', data: string }>>}
  */
 export async function readBlindArtifactImages(artifacts) {
-  const paths = [artifacts?.opening_0_3s?.path, artifacts?.contact_sheet?.path].filter(
+  const paths = [artifacts?.opening_0_3s?.path, artifacts?.contact_sheet?.path, artifacts?.feed_0_3s?.path].filter(
     (p) => typeof p === 'string' && existsSync(p),
   );
   /** @type {Array<{ type: 'image', mimeType: 'image/jpeg', data: string }>} */

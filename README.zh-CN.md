@@ -10,7 +10,7 @@ AI Coding Agent 已经能用 Remotion、HyperFrames 或 Manim 批量生成视频
 - **PPT 罚站段**：连续静止超过 `3.5s`（`density.static_span`）或稀薄 2 秒窗口占比过高（`density.sparse_windows`）
 - **中段黑闪与静音轨**：`black.mid_film`、`audio.silent`
 - **假运动与画面太吵**：全片匀速慢漂（`motion.uniform_drift`，帧差 CV < 0.30）或单帧变化面积超过 1/3（`motion.crowded_area`）
-- **开头 3 秒钩子与中段流失风险**：高光太晚（`hook.late_payoff`）、暗底居中文字/标题卡（`hook.text_card`）、开场黑闪/静帧/静音（`hook.black_flash`、`hook.freeze`、`hook.silent_open`）、连续 >2s 无刺激低谷（`attention.valley`）与 >1.5s 静态尾板（`ending.dead_tail`）
+- **开头 3 秒钩子与中段流失风险**：高光太晚（`hook.late_payoff`）、暗底居中文字/标题卡（`hook.text_card`）、手机小字与同屏文字过载（`hook.small_text`、`hook.text_overload`）、开场黑闪/静帧/静音（`hook.black_flash`、`hook.freeze`、`hook.silent_open`）、连续 >2s 无刺激低谷（`attention.valley`）与 >1.5s 静态尾板（`ending.dead_tail`）
 - **封面点击率与 4:3 / 9:16 裁切风险**：240px 信息流可读性、4:3 封面裁切与前 3 秒兑现核对（`qa_cover`）、16:9→9:16 竖屏主体裁切与动态平移轨道（`reframe`）
 - **剪辑/动效不踩拍与错失高潮 Drop**：渲染前通过 `beat_map` 导出 `beats.json` 节拍表；渲染后核对硬切、文字弹出/闪白等视觉重音对拍（`rhythm.off_beat`、`rhythm.accent_off_beat`、`rhythm.drop_miss`、`rhythm.downbeat_ratio`）
 - **字幕/旁白编造数字**：核对 SRT/VTT/文稿中的数字是否全部出自 `FACTS.md`（`facts.unverified_number`）
@@ -120,7 +120,7 @@ node bin/video-qa-mcp.mjs score attention.json --strict --json
 | 工具 | 核心功能 | 主要输出 |
 |---|---|---|
 | `beat_map` | 渲染前从 BGM 导出 `beats.json`（`video-qa.beats/1`）：BPM、每小节第 1 拍强拍、8 小节乐句、音乐高潮 drop 与精确帧号 | `{ ok, bpm, period, phase, beats, bars, phrases, drop, warnings }` |
-| `qa_hook` | 开头 0–3 秒钩子专项检查：高光延迟、暗底居中文字/标题卡、开场黑闪/静帧/静音、首秒亮度饱和度与 0–100 `hookScore`（自动读取 `.video-qa/calibration.json`） | `{ ok, metrics: { firstPayoffSec, textCardTotalSec, hookScore, ... }, tiers, findings }` |
+| `qa_hook` | 开头 0–3 秒钩子专项检查：高光延迟、暗底居中文字/标题卡、手机端小字与文字过载（`hook.small_text`/`hook.text_overload`）、开场黑闪/静帧/静音、首秒亮度饱和度与 0–100 `hookScore`（自动读取 `.video-qa/calibration.json`） | `{ ok, metrics: { firstPayoffSec, textCardTotalSec, legibility, hookScore, ... }, tiers, findings }` |
 | `qa_attention` | 逐秒注意力/留存曲线预测、Top 3 划走高风险时刻、>2s 无刺激低谷、>1.5s 静态尾板、音频动态/SFX 覆盖率与全片 RGB 亮度色彩 | `{ ok, attentionScore, deadTailSec, valleys, dropOffRisks, audioDynamics, sfxCoverage, color, curve, findings }` |
 | `qa_cover` | 240px 信息流封面可读性检查：对比度、主体占比、16:9→4:3 裁切安全、标题长度与前 3 秒画面兑现度 | `{ ok, metrics: { coverScore, contrastP90, subjectFillRatio, crop4x3LossRatio, hookMatch }, findings }` |
 | `qa_compare` | 两版成片确定性对比（`v1` vs `v2`）：可发布度/钩子/注意力分差值、已修与新增问题、逐秒注意力差值 | `{ verdict, v1, v2, deltas, fixedFindings, newFindings, perSecondAttentionDelta }` |
@@ -130,13 +130,13 @@ node bin/video-qa-mcp.mjs score attention.json --strict --json
 | `qa_rhythm` | 多频带起音自相关节拍网格（支持 `beats_path` / `music_path`）+ 硬切与视觉重音对拍 + 音乐 drop 命中与小节强拍比例 | `{ ok, status, bpm, medianOffsetMs, onBeatRatio, worstCuts, accents, dropHit, downbeat }` |
 | `qa_captions` | 字幕时间轴合法性、重叠、越界、加权 CPS 语速与 300–3400Hz 语音频带对齐（检出有字无声 / 有声无字） | `{ ok, cue_count, max_weighted_cps, silent_cues, unsubtitled_spans, findings }` |
 | `qa_facts` | 剥离 SRT/VTT 序号与时间轴、提取 `.tsx`/`.jsx`/`.ts`/`.js` 可见文案与文案字段（自动忽略布局/CSS 数值）对比 `FACTS.md` | `{ ok, verified_count, unverified_count, unverified, scanned_code_files, unchecked_files }` |
-| `review_blind` | 单片或 A/B 两两隔离盲审（`compare_prepare`/`compare_verify`）：含首 3 秒条、12 宫格、音频波形图 `audio_profile.jpg`、可选低清代理视频、爆款打分卡与多人设评审团 | `{ requestId, status, artifacts, scorecard, panelSummary, winner, blind_instructions }` |
+| `review_blind` | 单片或 A/B 两两隔离盲审（`compare_prepare`/`compare_verify`）：含首 3 秒条、360px 手机信息流图 `feed_0_3s.jpg`（`feed_verdict` 留/划二选一门禁）、12 宫格、音频波形图 `audio_profile.jpg`、可选低清代理视频、爆款打分卡与多人设评审团 | `{ requestId, status, artifacts, scorecard, feed_verdict, panelSummary, winner, blind_instructions }` |
 
 ## Agent Skill 与 MCP Prompts
 
 - **安装技能包**：`npx skills add suan-11/video-qa-mcp`（或运行 `npx @suan-11/video-qa-mcp skill` 输出内置 `SKILL.md`）。
 - **内置 MCP Prompts**（`prompts/list`）：`video-qa-gate`（确定性 QA 与修片门禁）与 `blind-review-sop`（隔离盲审子智能体流程）。
-- **插件包**：仓库根目录已附带 `plugin.json`、`mcp_config.json`、`skills/video-qa/SKILL.md` 与 `agents/video-blind-reviewer.md`。
+- **插件包**：仓库根目录已附带 `plugin.json`、`mcp_config.json`、`skills/video-qa/SKILL.md`、`agents/video-blind-reviewer.md` 与 `agents/video-feed-scroller.md`。
 
 ## 三级判定与豁免
 

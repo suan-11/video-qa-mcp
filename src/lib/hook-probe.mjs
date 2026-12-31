@@ -2,6 +2,7 @@
 import { createFramePairReader, ffmpegArgv, runAsync } from './proc.mjs';
 import { parseDetectIntervals, probeMediaInfoAsync } from './media-scan.mjs';
 import { pcmFromF32le } from './beat-map.mjs';
+import { analyzeOpeningLegibility, LEGIBILITY_FPS, legibilityRaster } from './opening-legibility.mjs';
 
 export const HOOK_W = 160;
 export const HOOK_H = 90;
@@ -79,6 +80,10 @@ function summarizeCoarseMotion(n, diffs) {
  *   silentOpenSec?: number,
  *   silentDb?: number,
  *   hookWindowSec?: number,
+ *   legibility?: ReturnType<typeof analyzeOpeningLegibility> | null,
+ *   minTextPct?: number,
+ *   smallTextMinLines?: number,
+ *   maxTextLines?: number,
  * }} [opts]
  */
 export function analyzeHookBuffers(rgbBuf, opts = {}) {
@@ -91,6 +96,10 @@ export function analyzeHookBuffers(rgbBuf, opts = {}) {
   const freezeMinSec = opts.freezeMinSec ?? 0.8;
   const silentOpenSec = opts.silentOpenSec ?? 0.3;
   const silentDb = opts.silentDb ?? -45;
+  const minTextPct = opts.minTextPct ?? 2.5;
+  const smallTextMinLines = opts.smallTextMinLines ?? 4;
+  const maxTextLines = opts.maxTextLines ?? 10;
+  const legibility = opts.legibility ?? null;
 
   const pxCount = w * h;
   const bytesPerFrame = pxCount * 3;
@@ -403,6 +412,22 @@ export function analyzeHookBuffers(rgbBuf, opts = {}) {
       message: `Opening 0-${silentOpenSec}s audio is silent (${openingAudioRmsDb} dBFS < ${silentDb} dBFS; first sound at ${firstSoundSec === null ? 'none in 0-1s' : firstSoundSec + 's'})`,
     });
   }
+  if (legibility) {
+    if (legibility.smallTextLines >= smallTextMinLines) {
+      findings.push({
+        code: 'hook.small_text',
+        at: legibility.smallTextAt,
+        message: `Opening 0-${hookWindowSec}s has ${legibility.smallTextLines} tiny text lines (< ${minTextPct}% frame height, smallest ${legibility.minLineHeightPct}%; hard to read on mobile feeds)`,
+      });
+    }
+    if (legibility.maxTextLines >= maxTextLines) {
+      findings.push({
+        code: 'hook.text_overload',
+        at: legibility.maxTextLinesAt,
+        message: `Opening 0-${hookWindowSec}s stacks ${legibility.maxTextLines} text lines on screen (>= ${maxTextLines} limit; dense slide/UI layout)`,
+      });
+    }
+  }
 
   // Informational 0-100 hookScore (never gates pass/fail)
   let hookScore = 100;
@@ -413,6 +438,10 @@ export function analyzeHookBuffers(rgbBuf, opts = {}) {
   if (badFreezes.length) hookScore -= Math.min(15, badFreezes.length * 10);
   if (firstSecLuma < 50 && firstSecSaturation < 0.15) hookScore -= 10;
   if (opts.hasAudio && openingAudioRmsDb !== null && openingAudioRmsDb < silentDb) hookScore -= 15;
+  if (legibility) {
+    if (legibility.smallTextLines >= smallTextMinLines) hookScore -= Math.min(15, 6 + legibility.smallTextLines);
+    if (legibility.maxTextLines >= maxTextLines) hookScore -= Math.min(10, 4 + (legibility.maxTextLines - maxTextLines));
+  }
   hookScore = Math.max(0, Math.min(100, hookScore));
 
   return {
@@ -434,6 +463,7 @@ export function analyzeHookBuffers(rgbBuf, opts = {}) {
       firstSecColorfulness,
       openingAudioRmsDb,
       firstSoundSec,
+      ...(legibility ? { legibility } : {}),
       hookScore,
     },
     findings,
@@ -441,9 +471,9 @@ export function analyzeHookBuffers(rgbBuf, opts = {}) {
 }
 
 /**
- * Run opening 0-3s hook probe on a rendered video file using two lightweight FFmpeg passes in parallel.
+ * Run opening 0-3s hook probe on a rendered video file using lightweight FFmpeg passes in parallel.
  * @param {string} videoPath
- * @param {{ maxPayoffSec?: number, textCardMinSec?: number, freezeMinSec?: number, silentOpenSec?: number, silentDb?: number }} [opts]
+ * @param {{ maxPayoffSec?: number, textCardMinSec?: number, freezeMinSec?: number, silentOpenSec?: number, silentDb?: number, minTextPct?: number, smallTextMinLines?: number, maxTextLines?: number }} [opts]
  */
 export async function runHookProbeAsync(videoPath, opts = {}) {
   const info = await probeMediaInfoAsync(videoPath);
@@ -459,6 +489,8 @@ export async function runHookProbeAsync(videoPath, opts = {}) {
 
   const openingFps = Math.min(HOOK_OPENING_FPS, Math.max(12, Math.round(info.fps || HOOK_OPENING_FPS)));
   const scanDur = Math.min(info.duration, OPENING_SCAN_SEC);
+  const legDur = Math.min(info.duration, HOOK_WINDOW_SEC);
+  const legRaster = legibilityRaster(info.width ?? 1920, info.height ?? 1080);
 
   const openingPromise = runAsync([
     ...ffmpegArgv(), '-hide_banner', '-nostats', '-v', 'info',
@@ -476,6 +508,13 @@ export async function runHookProbeAsync(videoPath, opts = {}) {
     '-f', 'rawvideo', 'pipe:1',
   ], { onStdout: coarse.write });
 
+  const legPromise = runAsync([
+    ...ffmpegArgv(), '-v', 'error', '-t', String(legDur), '-i', videoPath,
+    '-map', '0:v:0',
+    '-vf', `fps=${LEGIBILITY_FPS},scale=${legRaster.w}:${legRaster.h}:flags=area,format=gray`,
+    '-f', 'rawvideo', 'pipe:1',
+  ], { maxBuffer: 1 << 26 });
+
   const audioPromise = info.hasAudio
     ? runAsync([
         ...ffmpegArgv(), '-v', 'error', '-t', String(Math.min(info.duration, 1.0)), '-i', videoPath,
@@ -483,7 +522,7 @@ export async function runHookProbeAsync(videoPath, opts = {}) {
       ], { maxBuffer: 1 << 24 })
     : Promise.resolve(null);
 
-  const [openingRes, coarseRes, audioRes] = await Promise.all([openingPromise, coarsePromise, audioPromise]);
+  const [openingRes, coarseRes, legRes, audioRes] = await Promise.all([openingPromise, coarsePromise, legPromise, audioPromise]);
   const incomplete = openingRes.stdoutBuf.length % (HOOK_W * HOOK_H * 3) !== 0
     || (coarseRes.status === 0 && coarse.write.pendingBytes() > 0);
   if (incomplete || openingRes.status !== 0 || !openingRes.stdoutBuf.length) {
@@ -498,6 +537,15 @@ export async function runHookProbeAsync(videoPath, opts = {}) {
   }
 
   const coarseStats = coarseRes.status === 0 ? coarse.finish() : null;
+  const legFrameBytes = legRaster.w * legRaster.h;
+  const legibility = legRes.status === 0 && legRes.stdoutBuf.length >= legFrameBytes && legRes.stdoutBuf.length % legFrameBytes === 0
+    ? analyzeOpeningLegibility(legRes.stdoutBuf, {
+        w: legRaster.w,
+        h: legRaster.h,
+        fps: LEGIBILITY_FPS,
+        minTextPct: opts.minTextPct,
+      })
+    : null;
   const audioSamples = audioRes && audioRes.status === 0 && audioRes.stdoutBuf.length
     ? pcmFromF32le(audioRes.stdoutBuf)
     : null;
@@ -517,6 +565,7 @@ export async function runHookProbeAsync(videoPath, opts = {}) {
     hasAudio: info.hasAudio,
     blackIntervals,
     freezeIntervals,
+    legibility,
     ...opts,
   });
 

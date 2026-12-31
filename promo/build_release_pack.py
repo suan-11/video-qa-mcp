@@ -10,7 +10,7 @@ from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parent
 RELEASE = ROOT / "release"
 
-MASTER_SRC = ROOT / "video-qa-mcp-v0.5.0-promo.mp4"
+MASTER_SRC = ROOT / "video-qa-mcp-v0.6.0-promo.mp4"
 MASTER_DST = RELEASE / "video-qa-mcp-promo.mp4"
 CAPTIONS_SRC = ROOT / "captions.srt"
 CAPTIONS_DST = RELEASE / "captions.srt"
@@ -78,18 +78,18 @@ COVER_4X3_HTML = """<!DOCTYPE html>
 
     <div style="background:var(--scope); border:6px solid var(--ink); border-radius:24px; padding:34px; box-shadow:14px 14px 0px rgba(17,19,24,0.22); display:flex; flex-direction:column; gap:22px;">
       <div style="display:flex; justify-content:space-between; align-items:center; background:rgba(232,53,30,0.22); border:4px solid var(--red); border-radius:14px; padding:16px 22px;">
-        <span style="font-family:var(--font-mono); font-size:38px; font-weight:900; color:#FF7866; text-decoration:line-through;">FLAT 38</span>
+        <span style="font-family:var(--font-mono); font-size:38px; font-weight:900; color:#5CF2B0; text-decoration:line-through;">打分 100</span>
         <span style="font-size:40px; color:#FFF; font-weight:900;">→</span>
-        <span style="font-family:var(--font-mono); font-size:44px; font-weight:900; color:#5CF2B0;">HIT 96</span>
+        <span style="font-family:var(--font-sans); font-size:42px; font-weight:900; color:#FF7866;">观众想划走</span>
       </div>
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
-        <div style="background:#009E60; border-radius:14px; padding:22px 16px; text-align:center; color:#FFF;">
-          <div style="font-family:var(--font-mono); font-size:25px; font-weight:700;">HOOK 0-3s</div>
-          <div class="num-big" style="font-size:78px; margin-top:6px;">92</div>
+        <div style="background:var(--red); border-radius:14px; padding:22px 16px; text-align:center; color:#FFF;">
+          <div style="font-family:var(--font-mono); font-size:25px; font-weight:700;">360px 拦截</div>
+          <div class="num-big" style="font-size:78px; margin-top:6px;">19行</div>
         </div>
-        <div style="background:#1856F5; border-radius:14px; padding:22px 16px; text-align:center; color:#FFF;">
-          <div style="font-family:var(--font-mono); font-size:25px; font-weight:700;">ATTENTION</div>
-          <div class="num-big" style="font-size:78px; margin-top:6px;">94</div>
+        <div style="background:#009E60; border-radius:14px; padding:22px 16px; text-align:center; color:#FFF;">
+          <div style="font-family:var(--font-mono); font-size:25px; font-weight:700;">门禁工具</div>
+          <div class="num-big" style="font-size:78px; margin-top:6px;">12个</div>
         </div>
       </div>
     </div>
@@ -164,18 +164,18 @@ COVER_3X4_HTML = """<!DOCTYPE html>
 
   <div style="background:var(--scope); border:6px solid var(--ink); border-radius:26px; padding:42px; box-shadow:16px 16px 0px rgba(17,19,24,0.22); display:flex; flex-direction:column; gap:28px;">
     <div style="display:flex; justify-content:space-between; align-items:center; background:rgba(232,53,30,0.22); border:4px solid var(--red); border-radius:16px; padding:22px 32px;">
-      <span style="font-family:var(--font-mono); font-size:50px; font-weight:900; color:#FF7866; text-decoration:line-through;">FLAT 38</span>
-      <span style="font-size:54px; color:#FFF; font-weight:900;">→</span>
-      <span style="font-family:var(--font-mono); font-size:58px; font-weight:900; color:#5CF2B0;">HIT 96</span>
+      <span style="font-family:var(--font-mono); font-size:48px; font-weight:900; color:#5CF2B0; text-decoration:line-through;">打分 100</span>
+      <span style="font-size:52px; color:#FFF; font-weight:900;">→</span>
+      <span style="font-family:var(--font-sans); font-size:54px; font-weight:900; color:#FF7866;">观众想划走</span>
     </div>
     <div style="display:grid; grid-template-columns:1fr 1fr; gap:22px;">
-      <div style="background:#009E60; border-radius:16px; padding:28px; text-align:center; color:#FFF;">
-        <div style="font-family:var(--font-mono); font-size:30px; font-weight:700;">HOOK 0-3s</div>
-        <div class="num-big" style="font-size:96px; margin-top:8px;">92</div>
+      <div style="background:var(--red); border-radius:16px; padding:28px; text-align:center; color:#FFF;">
+        <div style="font-family:var(--font-mono); font-size:30px; font-weight:700;">360px 拦截</div>
+        <div class="num-big" style="font-size:96px; margin-top:8px;">19行</div>
       </div>
-      <div style="background:#1856F5; border-radius:16px; padding:28px; text-align:center; color:#FFF;">
-        <div style="font-family:var(--font-mono); font-size:30px; font-weight:700;">ATTENTION</div>
-        <div class="num-big" style="font-size:96px; margin-top:8px;">94</div>
+      <div style="background:#009E60; border-radius:16px; padding:28px; text-align:center; color:#FFF;">
+        <div style="font-family:var(--font-mono); font-size:30px; font-weight:700;">门禁工具</div>
+        <div class="num-big" style="font-size:96px; margin-top:8px;">12个</div>
       </div>
     </div>
   </div>

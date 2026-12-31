@@ -1,0 +1,1522 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=1920, height=1080, initial-scale=1.0" />
+<title>video-qa-mcp Flagship Promo</title>
+<style>
+  :root {
+    --paper: #F4F1EA;
+    --paper-2: #EAE5D9;
+    --ink: #111318;
+    --ink-soft: #4B5260;
+    --ink-muted: #7B8291;
+    --scope: #141821;
+    --scope-2: #1E2433;
+    --red: #E8351E;
+    --red-bg: #FDECE9;
+    --green: #009E60;
+    --green-bg: #E6F7EF;
+    --blue: #1856F5;
+    --blue-bg: #E9EFFD;
+    --amber: #D98A00;
+    --amber-bg: #FDF4E1;
+    --border: rgba(17, 19, 24, 0.14);
+    --font-sans: 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+    --font-mono: 'Cascadia Code', 'Consolas', monospace;
+    --font-num: 'Bahnschrift', 'Arial Narrow', 'Noto Sans SC', sans-serif;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1920px;
+    height: 1080px;
+    overflow: hidden;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  #stage {
+    position: relative;
+    width: 1920px;
+    height: 1080px;
+    background-color: var(--paper);
+    background-image:
+      linear-gradient(to right, rgba(17,19,24,0.042) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(17,19,24,0.042) 1px, transparent 1px);
+    background-size: 48px 48px;
+    overflow: hidden;
+  }
+
+  /* Safe inner content area: respects Bilibili top 10% (108px), bottom 12% (130px), side 6.7% (128px) */
+  #safe-frame {
+    position: absolute;
+    left: 128px;
+    top: 118px;
+    width: 1664px;
+    height: 716px;
+  }
+
+  /* Top subtle technical header INSIDE safe zone (y = 118..162) */
+  .top-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 44px;
+    padding-bottom: 12px;
+    border-bottom: 2px solid var(--ink);
+    margin-bottom: 26px;
+  }
+  .brand-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+    font-family: var(--font-mono);
+    font-size: 21px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+  .tally-dot {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--green);
+    display: inline-block;
+  }
+  .tally-dot.red { background: var(--red); }
+  .tally-dot.amber { background: var(--amber); }
+
+  .meta-right {
+    display: flex;
+    align-items: center;
+    gap: 24px;
+    font-family: var(--font-mono);
+    font-size: 19px;
+    color: var(--ink-soft);
+    font-weight: 600;
+  }
+  .scene-tag {
+    background: var(--ink);
+    color: var(--paper);
+    padding: 4px 14px;
+    border-radius: 4px;
+    font-size: 18px;
+    letter-spacing: 0.04em;
+  }
+
+  /* Subtitle band: strictly inside safe zone y=848..926 (above Bilibili bottom bar 950px) */
+  #subtitle-wrap {
+    position: absolute;
+    left: 140px;
+    right: 140px;
+    top: 846px;
+    height: 82px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    z-index: 50;
+  }
+  #subtitle-pill {
+    background: rgba(17, 19, 24, 0.93);
+    color: #FFFFFF;
+    padding: 12px 34px;
+    border-radius: 10px;
+    font-size: 44px;
+    font-weight: 700;
+    line-height: 1.18;
+    letter-spacing: 0.02em;
+    border: 2px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 10px 26px rgba(17, 19, 24, 0.20);
+    white-space: nowrap;
+  }
+
+  /* Shared components */
+  .scene {
+    position: absolute;
+    inset: 70px 0 0 0;
+    display: none;
+  }
+  .scene.full {
+    inset: 0;
+    height: 810px;
+  }
+  .scene.active { display: block; }
+
+  .card {
+    background: #FFFFFF;
+    border: 2.5px solid var(--ink);
+    border-radius: 14px;
+    box-shadow: 7px 7px 0px rgba(17, 19, 24, 0.12);
+  }
+  .scope-card {
+    background: var(--scope);
+    color: #F4F7FC;
+    border: 2.5px solid var(--ink);
+    border-radius: 14px;
+    box-shadow: 8px 8px 0px rgba(17, 19, 24, 0.16);
+  }
+
+  .eyebrow {
+    font-family: var(--font-mono);
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--blue);
+  }
+  .h1 {
+    font-size: 74px;
+    font-weight: 900;
+    line-height: 1.08;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+  }
+  .h2 {
+    font-size: 52px;
+    font-weight: 900;
+    line-height: 1.12;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+  }
+  .num-big {
+    font-family: var(--font-num);
+    font-weight: 800;
+    line-height: 1;
+  }
+
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 16px;
+    border-radius: 8px;
+    font-family: var(--font-mono);
+    font-size: 21px;
+    font-weight: 700;
+    border: 2px solid var(--ink);
+  }
+  .chip.red { background: var(--red-bg); color: var(--red); border-color: var(--red); }
+  .chip.green { background: var(--green-bg); color: var(--green); border-color: var(--green); }
+  .chip.blue { background: var(--blue-bg); color: var(--blue); border-color: var(--blue); }
+  .chip.amber { background: var(--amber-bg); color: var(--amber); border-color: var(--amber); }
+
+  /* Exact 1-frame high-contrast impact hit on Frame 480 (16.0s DROP!) */
+  #drop-flash {
+    position: absolute;
+    inset: 0;
+    background: #080B12;
+    color: #FFFFFF;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-num);
+    font-size: 136px;
+    font-weight: 900;
+    letter-spacing: 0.06em;
+    opacity: 0;
+    pointer-events: none;
+    z-index: 45;
+  }
+  #drop-ring {
+    position: absolute;
+    left: 50%;
+    top: 47%;
+    width: 120px;
+    height: 120px;
+    border-radius: 50%;
+    border: 18px solid var(--red);
+    transform: translate(-50%, -50%) scale(0.1);
+    opacity: 0;
+    pointer-events: none;
+    z-index: 46;
+  }
+
+  /* Cover mode overrides */
+  #cover-stage {
+    position: absolute;
+    inset: 0;
+    display: none;
+    background: var(--paper);
+    background-image:
+      linear-gradient(to right, rgba(17,19,24,0.05) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(17,19,24,0.05) 1px, transparent 1px);
+    background-size: 48px 48px;
+  }
+  #cover-stage.active { display: block; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="drop-flash">⚡ DROP · ATTENTION CURVE</div>
+  <div id="drop-ring"></div>
+
+  <div id="safe-frame">
+    <!-- Persistent Studio QC Header (hidden in S1 & S2 for clean cinema opening) -->
+    <div id="top-meta" class="top-meta">
+      <div class="brand-pill">
+        <span id="hdr-dot" class="tally-dot"></span>
+        <span>@suan-11/video-qa-mcp</span>
+        <span style="color: var(--blue); font-weight: 800;">OPEN SOURCE · MIT</span>
+      </div>
+      <div class="meta-right">
+        <span id="hdr-bpm">120 BPM · BEAT <span id="hdr-beat">01</span></span>
+        <span id="hdr-tc">00:00.00</span>
+        <span id="hdr-tag" class="scene-tag">01 / HOOK GATE</span>
+      </div>
+    </div>
+
+    <!-- SCENE 1 (0–4s): REAL STORY HOOK — SCORED 100, VIEWERS WANTED TO SWIPE -->
+    <div id="scene-1" class="scene full">
+      <div id="s1-card" style="position: relative; width: 100%; height: 100%; border-radius: 24px; border: 5px solid var(--ink); overflow: hidden; background: #141821; box-shadow: 14px 14px 0px rgba(17,19,24,0.18);">
+        <!-- Previous v0.5.0 promo opening playing behind soft cinematic veil (zero tiny text leakage!) -->
+        <div id="s1-bg-wrap" style="position: absolute; inset: -30px; will-change: transform;">
+          <img id="s1-prev-img" src="assets/prev_open/f_001.jpg" style="width: 100%; height: 100%; object-fit: cover; filter: blur(7px) brightness(0.56) saturate(1.15); transform: scale(1.06);" />
+        </div>
+        <!-- Soft directional dark gradient for crisp headline contrast -->
+        <div id="s1-veil" style="position: absolute; inset: 0; background: linear-gradient(180deg, rgba(17,19,24,0.52) 0%, rgba(17,19,24,0.34) 48%, rgba(17,19,24,0.72) 100%);"></div>
+
+        <!-- Subtle upward phone-swipe gesture track that enters at 1.5s -->
+        <div id="s1-swipe-cue" style="position: absolute; right: 76px; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; align-items: center; gap: 10px; opacity: 0;">
+          <svg width="96" height="220" viewBox="0 0 96 220" fill="none">
+            <path d="M48 190 L48 34" stroke="#FF6B57" stroke-width="14" stroke-linecap="round" stroke-dasharray="22 18"/>
+            <path d="M18 68 L48 26 L78 68" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="48" cy="192" r="22" fill="#E8351E" stroke="#FFFFFF" stroke-width="6"/>
+          </svg>
+        </div>
+
+        <!-- Foreground: 100% bold, huge, single-layer typography (>= 72px!) -->
+        <div style="position: relative; z-index: 5; width: 100%; height: 100%; padding: 54px 86px; display: flex; flex-direction: column; justify-content: space-between; align-items: center; text-align: center;">
+          <!-- Line 1 (86px): Context -->
+          <div id="s1-title" style="font-size: 86px; font-weight: 900; color: #FFFFFF; letter-spacing: -0.02em; text-shadow: 0 8px 28px rgba(0,0,0,0.55); line-height: 1.1;">
+            上一版宣传片
+          </div>
+
+          <!-- Center Stage: Two colliding giant stamps -->
+          <div style="position: relative; width: 100%; height: 340px; display: flex; align-items: center; justify-content: center;">
+            <!-- Beat 2 (0.50s): Emerald 100-score stamp -->
+            <div id="s1-pass-stamp" style="position: absolute; background: var(--green); color: #FFFFFF; border: 8px solid #FFFFFF; border-radius: 22px; padding: 24px 62px; font-size: 112px; font-weight: 900; line-height: 1.05; box-shadow: 0 18px 44px rgba(0,0,0,0.45); opacity: 0;">
+              工具打分 100
+              <div id="s1-slash" style="position: absolute; left: -24px; right: -24px; top: 50%; height: 16px; background: var(--red); border-radius: 8px; transform: rotate(-6deg) scaleX(0); transform-origin: left center; box-shadow: 0 0 20px rgba(232,53,30,0.8);"></div>
+            </div>
+
+            <!-- Beat 4 (1.50s): Giant red swipe stamp slamming over it -->
+            <div id="s1-swipe-stamp" style="position: absolute; background: var(--red); color: #FFFFFF; border: 9px solid #FFFFFF; border-radius: 24px; padding: 26px 68px; font-size: 122px; font-weight: 900; line-height: 1.05; box-shadow: 0 22px 54px rgba(232,53,30,0.65); opacity: 0;">
+              观众：想划走
+            </div>
+          </div>
+
+          <!-- Beat 6 (2.50s): Curiosity gap (no premature reveal!) -->
+          <div id="s1-question" style="background: rgba(17,19,24,0.92); color: #FFFFFF; border: 4px solid #FF6B57; border-radius: 18px; padding: 20px 54px; font-size: 70px; font-weight: 900; line-height: 1.15; box-shadow: 0 14px 36px rgba(0,0,0,0.45); opacity: 0;">
+            为什么满分还会被划走？
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- SCENE 2 (4–8s): PHONE-FEED LEGIBILITY AUDIT WITH REAL BBOXES -->
+    <div id="scene-2" class="scene full">
+      <div style="display: grid; grid-template-columns: 1.06fr 0.94fr; gap: 44px; height: 100%; align-items: center;">
+        <!-- Left: 360px Phone-Feed Frame with real smallLineBoxes from opening-legibility.mjs -->
+        <div id="s2-phone" class="scope-card" style="height: 760px; padding: 34px; border-radius: 34px; border-width: 5px; display: flex; flex-direction: column; justify-content: space-between; align-items: center; background: #141821;">
+          <!-- Phone notch indicator -->
+          <div style="width: 180px; height: 14px; border-radius: 99px; background: #2D3548;"></div>
+
+          <!-- 16:9 Previous Cut inside Phone Feed (760x428) + real red bboxes -->
+          <div id="s2-feed-box" style="position: relative; width: 760px; height: 428px; border-radius: 16px; overflow: hidden; border: 4px solid #FF4A32; background: #000; box-shadow: 0 14px 36px rgba(0,0,0,0.45);">
+            <img id="s2-prev-img" src="assets/prev_open/f_061.jpg" style="width: 100%; height: 100%; object-fit: cover; display: block;" />
+            <div id="s2-bboxes" style="position: absolute; inset: 0; pointer-events: none;"></div>
+            <div id="s2-scan-curtain" style="position: absolute; left: 0; right: 0; top: 0; height: 0%; background: linear-gradient(180deg, rgba(232,53,30,0.06) 0%, rgba(232,53,30,0.42) 100%); border-bottom: 8px solid #FF3B22; box-shadow: 0 6px 24px rgba(255,59,34,0.65); pointer-events: none;"></div>
+          </div>
+
+          <!-- Big phone-legible label inside phone -->
+          <div style="width: 100%; background: rgba(232,53,30,0.22); border: 3px solid #FF6B57; border-radius: 16px; padding: 20px 28px; display: flex; justify-content: space-between; align-items: center;">
+            <span style="font-size: 46px; font-weight: 900; color: #FFFFFF;">360px 手机实测</span>
+            <span id="s2-box-counter" style="font-family: var(--font-num); font-size: 54px; font-weight: 900; color: #FF6B57;">19 行小字</span>
+          </div>
+        </div>
+
+        <!-- Right: Clean high-impact findings (>= 46px, zero tiny text!) -->
+        <div style="display: flex; flex-direction: column; justify-content: center; gap: 30px;">
+          <div class="h1" style="font-size: 78px; line-height: 1.12;">
+            按手机尺寸查开头<br><span id="s2-hl" style="background: var(--red); color: #FFF; padding: 4px 22px; border-radius: 12px; display: inline-block; margin-top: 12px;">太小太挤直接拦下</span>
+          </div>
+
+          <div id="s2-f1" class="card" style="padding: 24px 30px; background: var(--red-bg); border: 4px solid var(--red); display: flex; justify-content: space-between; align-items: center;">
+            <span style="font-family: var(--font-mono); font-size: 42px; font-weight: 800; color: var(--red);">hook.small_text</span>
+            <span style="font-size: 42px; font-weight: 900; color: var(--ink);">最小 1.3%</span>
+          </div>
+
+          <div id="s2-f2" class="card" style="padding: 24px 30px; background: var(--amber-bg); border: 4px solid var(--amber); display: flex; justify-content: space-between; align-items: center;">
+            <span style="font-family: var(--font-mono); font-size: 40px; font-weight: 800; color: #9A5B00;">hook.text_overload</span>
+            <span style="font-size: 42px; font-weight: 900; color: var(--ink);">19 行过载</span>
+          </div>
+
+          <div id="s2-verdict" class="scope-card" style="padding: 24px 32px; background: #141821; border: 4px solid var(--ink); display: flex; justify-content: space-between; align-items: center;">
+            <span style="font-family: var(--font-num); font-size: 60px; font-weight: 900; color: #FFFFFF;">100 <span style="color: #FF6B57;">→ 75</span></span>
+            <span style="background: var(--red); color: #FFF; font-size: 42px; font-weight: 900; padding: 10px 26px; border-radius: 12px;">门禁拦截</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- SCENE 3 (8–12s): PRE-RENDER BEAT MAP + VISUAL ACCENTS -->
+    <div id="scene-3" class="scene">
+      <div style="display: flex; flex-direction: column; gap: 24px; height: 610px;">
+        <div style="display: flex; justify-content: space-between; align-items: flex-end;">
+          <div>
+            <div class="eyebrow">STEP 0 · PRE-RENDER BEAT MAP & ACCENTS</div>
+            <div class="h2" style="margin-top: 6px;">渲染前导出 <span style="color: var(--blue);">beats.json</span>，硬切与视觉重音全踩拍</div>
+          </div>
+          <div style="display: flex; gap: 12px;">
+            <span class="chip blue">120 BPM</span>
+            <span class="chip green">DROP @ FRAME 480</span>
+          </div>
+        </div>
+
+        <!-- DAW Beat Timeline Card -->
+        <div class="scope-card" style="flex: 1; padding: 28px 34px; display: flex; flex-direction: column; justify-content: space-between;">
+          <div style="display: flex; justify-content: space-between; font-family: var(--font-mono); font-size: 20px; color: #9DA7B8;">
+            <span>video-qa-mcp beats bgm.wav -o beats.json --fps 30</span>
+            <span id="s3-offset-readout" style="color: #FF8474; font-weight: 800;">OFFSET: +118ms → shiftFrames: -4</span>
+          </div>
+
+          <svg id="s3-svg" viewBox="0 0 1580 310" width="1580" height="310" style="width: 100%; height: 310px;">
+            <!-- Beat grid lines -->
+            <g id="s3-grid"></g>
+            <!-- Waveform bars -->
+            <g id="s3-wave"></g>
+            <!-- Cut & Accent markers that snap onto exact downbeats -->
+            <g id="s3-markers"></g>
+            <!-- Playhead -->
+            <line id="s3-playhead" x1="80" y1="15" x2="80" y2="295" stroke="#FF4A32" stroke-width="5" />
+          </svg>
+
+          <div style="display: flex; justify-content: space-between; align-items: center;">
+            <div style="display: flex; gap: 22px; font-family: var(--font-mono); font-size: 20px;">
+              <span style="color: #FFD066;">◆ BAR DOWNBEAT (每小节第1拍)</span>
+              <span style="color: #5CF2B0;">● VISUAL ACCENT (闪白 / 弹字 / 位移)</span>
+              <span style="color: #FF6B57;">⚡ MUSICAL DROP (高潮命中)</span>
+            </div>
+            <span id="s3-status" style="font-family: var(--font-mono); font-size: 22px; font-weight: 800; color: #5CF2B0;">ON-BEAT: 100%</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- SCENE 4 (12–16s): 0–3s HOOK PROBE + BUILD-UP TO DROP -->
+    <div id="scene-4" class="scene">
+      <div style="display: grid; grid-template-columns: 1.2fr 0.8fr; gap: 34px; height: 610px;">
+        <div class="card" style="padding: 28px; display: flex; flex-direction: column; justify-content: space-between;">
+          <div>
+            <div class="eyebrow" style="color: var(--red);">OPENING 0–3s HOOK PROBE · qa_hook</div>
+            <div class="h2" style="margin-top: 6px;">前三秒决定生死，逐帧扫描开场钩子</div>
+          </div>
+
+          <!-- 4-frame filmstrip of 0.0s -> 3.0s -->
+          <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin: 18px 0;">
+            <div id="s4-f0" style="border: 3px solid var(--ink); border-radius: 10px; padding: 14px; background: var(--green-bg);">
+              <div style="font-family: var(--font-mono); font-size: 19px; font-weight: 800;">0.0s – 0.5s</div>
+              <div style="height: 112px; margin: 10px 0; border-radius: 6px; background: linear-gradient(135deg, #1856F5, #009E60); display:flex; align-items:center; justify-content:center; color:#FFF; font-weight:900; font-size:28px;">首帧起势</div>
+              <div style="font-family: var(--font-mono); font-size: 18px; color: var(--green); font-weight: 700;">✓ 有声开场</div>
+            </div>
+            <div id="s4-f1" style="border: 3px solid var(--ink); border-radius: 10px; padding: 14px; background: var(--green-bg);">
+              <div style="font-family: var(--font-mono); font-size: 19px; font-weight: 800;">0.5s – 1.0s</div>
+              <div style="height: 112px; margin: 10px 0; border-radius: 6px; background: linear-gradient(135deg, #E8351E, #FFB800); display:flex; align-items:center; justify-content:center; color:#FFF; font-weight:900; font-size:28px;">高光兑现</div>
+              <div style="font-family: var(--font-mono); font-size: 18px; color: var(--green); font-weight: 700;">✓ Payoff ≤1.0s</div>
+            </div>
+            <div id="s4-f2" style="border: 3px solid var(--red); border-radius: 10px; padding: 14px; background: var(--red-bg);">
+              <div style="font-family: var(--font-mono); font-size: 19px; font-weight: 800; color: var(--red);">拦截反例</div>
+              <div style="height: 112px; margin: 10px 0; border-radius: 6px; background: #141821; display:flex; align-items:center; justify-content:center; color:#9DA7B8; font-weight:700; font-size:20px;">暗底文字卡</div>
+              <div style="font-family: var(--font-mono); font-size: 17px; color: var(--red); font-weight: 800;">✕ hook.text_card</div>
+            </div>
+            <div id="s4-f3" style="border: 3px solid var(--red); border-radius: 10px; padding: 14px; background: var(--red-bg);">
+              <div style="font-family: var(--font-mono); font-size: 19px; font-weight: 800; color: var(--red);">拦截反例</div>
+              <div style="height: 112px; margin: 10px 0; border-radius: 6px; background: #1E222B; display:flex; align-items:center; justify-content:center; color:#666; font-weight:700; font-size:20px;">静音 / 黑闪</div>
+              <div style="font-family: var(--font-mono); font-size: 17px; color: var(--red); font-weight: 800;">✕ silent_open</div>
+            </div>
+          </div>
+
+          <!-- Rising buildup bar into 16.0s DROP -->
+          <div style="background: var(--paper-2); border: 2px solid var(--ink); border-radius: 10px; padding: 14px 20px;">
+            <div style="display: flex; justify-content: space-between; font-family: var(--font-mono); font-size: 19px; font-weight: 700; margin-bottom: 8px;">
+              <span>ENERGY BUILD-UP → DROP @ 16.0s</span>
+              <span id="s4-pct" style="color: var(--red);">68%</span>
+            </div>
+            <div style="height: 20px; background: #DCD6C8; border-radius: 6px; overflow: hidden;">
+              <div id="s4-riser" style="height: 100%; width: 20%; background: linear-gradient(90deg, var(--blue), var(--amber), var(--red));"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right: Hook Score Gauge -->
+        <div class="scope-card" style="padding: 32px; display: flex; flex-direction: column; justify-content: space-between; align-items: center;">
+          <div style="width: 100%; font-family: var(--font-mono); font-size: 20px; color: #FFD066; display: flex; justify-content: space-between;">
+            <span>HOOK SCORE</span>
+            <span>DEFAULT IN GATE</span>
+          </div>
+          <div style="position: relative; width: 270px; height: 270px; display: flex; align-items: center; justify-content: center;">
+            <svg viewBox="0 0 260 260" width="260" height="260">
+              <circle cx="130" cy="130" r="106" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="22" />
+              <circle id="s4-ring" cx="130" cy="130" r="106" fill="none" stroke="#35D492" stroke-width="22" stroke-linecap="round"
+                stroke-dasharray="666" stroke-dashoffset="666" transform="rotate(-90 130 130)" />
+            </svg>
+            <div style="position: absolute; text-align: center;">
+              <div id="s4-score-num" class="num-big" style="font-size: 92px; color: #FFF;">92</div>
+              <div style="font-family: var(--font-mono); font-size: 20px; color: #5CF2B0;">/ 100 PASS</div>
+            </div>
+          </div>
+          <div style="width: 100%; display: flex; flex-direction: column; gap: 10px; font-family: var(--font-mono); font-size: 19px;">
+            <div style="display:flex; justify-content:space-between;"><span>hook.late_payoff</span><span style="color:#5CF2B0;">CLEAR</span></div>
+            <div style="display:flex; justify-content:space-between;"><span>hook.freeze / black_flash</span><span style="color:#5CF2B0;">CLEAR</span></div>
+            <div style="display:flex; justify-content:space-between;"><span>hook.dim_open</span><span style="color:#5CF2B0;">CLEAR</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- SCENE 5 (16–20s): MUSICAL DROP CLIMAX — qa_attention RETENTION CURVE -->
+    <div id="scene-5" class="scene">
+      <div style="display: flex; flex-direction: column; gap: 20px; height: 610px;">
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+          <div>
+            <div class="eyebrow" style="color: var(--red);">⚡ DROP CLIMAX · qa_attention RETENTION CURVE</div>
+            <div class="h2" style="margin-top: 4px;">逐秒注意力曲线：标出 <span style="color: var(--red);">>2s 低谷</span> 与 <span style="color: var(--amber);">>1.5s 静态尾板</span></div>
+          </div>
+          <div id="s5-score-pill" class="chip green" style="font-size: 26px; padding: 10px 22px;">ATTENTION 94</div>
+        </div>
+
+        <div class="scope-card" style="flex: 1; padding: 24px 32px; display: flex; flex-direction: column; justify-content: space-between;">
+          <svg id="s5-svg" viewBox="0 0 1580 340" width="1580" height="340" style="width: 100%; height: 340px;">
+            <!-- Threshold band -->
+            <rect x="60" y="230" width="1480" height="75" fill="rgba(232,53,30,0.14)" />
+            <line x1="60" y1="230" x2="1540" y2="230" stroke="#FF6B57" stroke-width="2" stroke-dasharray="8 6" />
+            <text x="72" y="255" fill="#FF8A7A" font-family="Cascadia Code, monospace" font-size="18" font-weight="700">DROP-OFF RISK ZONE (attention.valley &gt; 2.0s)</text>
+
+            <!-- Dead tail zone -->
+            <rect x="1410" y="20" width="130" height="285" fill="rgba(255,184,0,0.14)" />
+            <text x="1420" y="45" fill="#FFD066" font-family="Cascadia Code, monospace" font-size="16" font-weight="700">TAIL ≤1.5s</text>
+
+            <!-- Before curve (dashed red with valley) -->
+            <path id="s5-curve-bad" fill="none" stroke="#FF6B57" stroke-width="5" stroke-dasharray="10 8" opacity="0.7"
+              d="M 60,120 C 180,90 260,135 380,150 C 500,165 580,275 760,272 C 920,270 1000,140 1160,130 C 1280,120 1360,260 1540,290" />
+
+            <!-- After curve (vivid emerald animated draw!) -->
+            <path id="s5-curve-good" fill="none" stroke="#35D492" stroke-width="7" stroke-linecap="round"
+              d="M 60,92 C 180,68 280,108 400,82 C 520,58 630,115 760,72 C 890,45 1020,105 1160,76 C 1300,52 1400,98 1540,78" />
+
+            <!-- Highlight callout at micro-hook fix -->
+            <g id="s5-fix-callout" opacity="0">
+              <circle cx="760" cy="72" r="16" fill="#35D492" stroke="#FFF" stroke-width="4" />
+              <rect x="630" y="10" width="286" height="44" rx="8" fill="#009E60" />
+              <text x="773" y="39" text-anchor="middle" fill="#FFF" font-family="Noto Sans SC, sans-serif" font-size="22" font-weight="800">⚡ 注入微钩子 · 消除低谷</text>
+            </g>
+            <!-- Sweeping vertical scanner & final lift stamp at 18.5s -->
+            <rect id="s5-sweep" x="60" y="20" width="14" height="285" fill="rgba(53,212,146,0.45)" />
+            <g id="s5-lift-badge" opacity="0">
+              <rect x="1030" y="150" width="350" height="72" rx="12" fill="#009E60" stroke="#FFF" stroke-width="3" />
+              <text x="1205" y="196" text-anchor="middle" fill="#FFF" font-family="Noto Sans SC, sans-serif" font-size="28" font-weight="900">✓ 0 低谷 · 稳住完播</text>
+            </g>
+          </svg>
+
+          <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; font-family: var(--font-mono); font-size: 19px;">
+            <div style="background: rgba(255,255,255,0.07); padding: 12px 16px; border-radius: 8px;">
+              <div style="color:#9DA7B8; font-size:16px;">VALLEYS (&gt;2.0s)</div>
+              <div style="color:#5CF2B0; font-size:26px; font-weight:800; margin-top:4px;">0 处低谷</div>
+            </div>
+            <div style="background: rgba(255,255,255,0.07); padding: 12px 16px; border-radius: 8px;">
+              <div style="color:#9DA7B8; font-size:16px;">DEAD TAIL (&gt;1.5s)</div>
+              <div style="color:#5CF2B0; font-size:26px; font-weight:800; margin-top:4px;">0.4s ✓</div>
+            </div>
+            <div style="background: rgba(255,255,255,0.07); padding: 12px 16px; border-radius: 8px;">
+              <div style="color:#9DA7B8; font-size:16px;">AUDIO DYNAMICS</div>
+              <div style="color:#7BB0FF; font-size:26px; font-weight:800; margin-top:4px;">SFX + 人声</div>
+            </div>
+            <div style="background: rgba(255,255,255,0.07); padding: 12px 16px; border-radius: 8px;">
+              <div style="color:#9DA7B8; font-size:16px;">RGB COLOR</div>
+              <div style="color:#FFD066; font-size:26px; font-weight:800; margin-top:4px;">拒绝发灰暗片</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- SCENE 6 (20–24s): COVER CTR + 16:9->9:16 REFRAME + CN PLATFORMS -->
+    <div id="scene-6" class="scene">
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 32px; height: 610px;">
+        <!-- Left: qa_cover 240px feed & 4:3 crop -->
+        <div id="s6-cover-card" class="card" style="padding: 28px; display: flex; flex-direction: column; justify-content: space-between;">
+          <div>
+            <div class="eyebrow">COVER &amp; TITLE CTR AUDIT · qa_cover</div>
+            <div class="h2" style="font-size: 44px; margin-top: 6px;">240px 信息流封面 + 4:3 裁切核验</div>
+          </div>
+
+          <div id="s6-cover-stage" style="position: relative; height: 270px; background: var(--paper-2); border: 2.5px solid var(--ink); border-radius: 12px; display: flex; align-items: center; justify-content: center; overflow: hidden;">
+            <!-- Outer 16:9 card -->
+            <div id="s6-cover-169" style="width: 480px; height: 270px; background: linear-gradient(125deg, #141821 0%, #1C2E52 100%); position: relative; display: flex; align-items: center; justify-content: center; transition: transform 0.05s;">
+              <!-- Center 4:3 safe crop guide -->
+              <div id="s6-crop43" style="width: 360px; height: 266px; border: 4px dashed #35D492; background: rgba(0,158,96,0.14); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;">
+                <span style="background: var(--red); color:#FFF; font-family:var(--font-mono); font-size:18px; font-weight:800; padding:4px 12px; border-radius:4px;">4:3 SAFE ZONE</span>
+                <span style="font-size: 42px; font-weight: 900; color: #FFF;">让 AI 出好片</span>
+                <span style="font-family: var(--font-mono); font-size: 22px; color: #5CF2B0; font-weight: 800;">HIT · 96</span>
+              </div>
+              <div style="position: absolute; left: 10px; top: 10px; background: rgba(0,0,0,0.7); color: #FFD066; font-family: var(--font-mono); font-size: 16px; padding: 3px 8px; border-radius: 4px;">16:9</div>
+            </div>
+            <!-- 240px Feed Audit Verification Stamp (flips in at 21.0s!) -->
+            <div id="s6-feed-stamp" style="position: absolute; right: 16px; bottom: 16px; background: var(--green); color: #FFF; border: 3px solid var(--ink); border-radius: 10px; padding: 10px 18px; font-family: var(--font-mono); font-size: 20px; font-weight: 800; opacity: 0; box-shadow: 0 8px 20px rgba(0,158,96,0.35);">✓ 240px 清晰 · 前3秒强兑现</div>
+          </div>
+
+          <div style="display: flex; flex-wrap: wrap; gap: 10px;">
+            <span id="s6-c1" class="chip green">✓ 对比度达标</span>
+            <span id="s6-c2" class="chip green">✓ 4:3 无裁切</span>
+            <span id="s6-c3" class="chip blue">✓ 前3秒画面兑现</span>
+          </div>
+        </div>
+
+        <!-- Right: 16:9 -> 9:16 Reframe + CN Platforms -->
+        <div class="card" style="padding: 28px; display: flex; flex-direction: column; justify-content: space-between;">
+          <div>
+            <div class="eyebrow" style="color: var(--green);">VERTICAL REFRAME &amp; CN SAFE ZONES</div>
+            <div class="h2" style="font-size: 44px; margin-top: 6px;">16:9 → 9:16 追踪 + 国内平台安全区</div>
+          </div>
+
+          <div style="position: relative; height: 270px; background: var(--scope); border: 2.5px solid var(--ink); border-radius: 12px; overflow: hidden;">
+            <!-- Moving subject -->
+            <div id="s6-subject" style="position: absolute; top: 68px; left: 260px; width: 130px; height: 130px; border-radius: 16px; background: linear-gradient(135deg, #1856F5, #00C47A); display: flex; flex-direction: column; align-items: center; justify-content: center; color: #FFF; font-weight: 900; font-size: 24px; box-shadow: 0 0 30px rgba(24,86,245,0.5);">
+              <span>SUBJECT</span>
+              <span style="font-family: var(--font-mono); font-size: 16px; opacity: 0.9;">LOCKED</span>
+            </div>
+            <!-- 9:16 dynamic cropTrack frame following subject -->
+            <div id="s6-crop916" style="position: absolute; top: 8px; bottom: 8px; left: 235px; width: 180px; border: 4px solid #FFD066; border-radius: 8px; background: rgba(255,208,102,0.10);">
+              <div style="position: absolute; top: 6px; left: 8px; background: #FFD066; color: #111; font-family: var(--font-mono); font-size: 15px; font-weight: 800; padding: 2px 8px; border-radius: 4px;">9:16 cropTrack</div>
+            </div>
+            <div style="position: absolute; right: 12px; bottom: 10px; background: rgba(0,158,96,0.9); color: #FFF; font-family: var(--font-mono); font-size: 16px; font-weight: 800; padding: 4px 10px; border-radius: 6px;">-14 LUFS · 字号达标</div>
+          </div>
+
+          <div id="s6-plats" style="display: flex; flex-wrap: wrap; gap: 10px;">
+            <span class="chip blue">B站弹幕/底栏</span>
+            <span class="chip red">抖音 douyin</span>
+            <span class="chip amber">小红书 xiaohongshu</span>
+            <span class="chip green">视频号 channels</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- SCENE 7 (24–28s): FACTS TABLE + 8-FORMAT CAPTIONS -->
+    <div id="scene-7" class="scene">
+      <div style="display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 32px; height: 610px;">
+        <!-- Left: FACTS.md Verification -->
+        <div class="card" style="padding: 28px; display: flex; flex-direction: column; justify-content: space-between;">
+          <div>
+            <div class="eyebrow" style="color: var(--red);">ANTI-HALLUCINATION · qa_facts</div>
+            <div class="h2" style="font-size: 44px; margin-top: 6px;">对照 FACTS.md，拦截编造数字</div>
+          </div>
+
+          <div style="display: flex; flex-direction: column; gap: 16px;">
+            <div id="s7-bad-row" style="background: var(--red-bg); border: 2.5px solid var(--red); border-radius: 10px; padding: 18px 22px; display: flex; justify-content: space-between; align-items: center;">
+              <div>
+                <div style="font-family: var(--font-mono); font-size: 17px; color: var(--red); font-weight: 800;">SRT / JSX CLAIM</div>
+                <div style="font-size: 28px; font-weight: 800; margin-top: 4px;">“内存占用暴降 <span style="text-decoration: line-through; color: var(--red);">99%</span>”</div>
+              </div>
+              <span style="background: var(--red); color: #FFF; font-family: var(--font-mono); font-size: 20px; font-weight: 800; padding: 8px 14px; border-radius: 6px;">✕ 未在 FACTS.md</span>
+            </div>
+
+            <div id="s7-good-row" style="background: var(--green-bg); border: 2.5px solid var(--green); border-radius: 10px; padding: 18px 22px; display: flex; justify-content: space-between; align-items: center;">
+              <div>
+                <div style="font-family: var(--font-mono); font-size: 17px; color: var(--green); font-weight: 800;">VERIFIED SOURCE</div>
+                <div style="font-size: 28px; font-weight: 800; margin-top: 4px;">“实测降幅 <span style="color: var(--green);">70%</span> · 12 工具 · 0 依赖”</div>
+              </div>
+              <span style="background: var(--green); color: #FFF; font-family: var(--font-mono); font-size: 20px; font-weight: 800; padding: 8px 14px; border-radius: 6px;">✓ 100% 核实</span>
+            </div>
+          </div>
+
+          <div id="s7-summary" style="background: var(--blue-bg); border: 2.5px solid var(--blue); border-radius: 10px; padding: 14px 20px; font-family: var(--font-mono); font-size: 20px; font-weight: 800; color: var(--blue);">
+            自动扫描 .srt / .tsx / render.json / .html / .py，跳过 CSS 布局数值
+          </div>
+        </div>
+
+        <!-- Right: 8-Format Captions + 300-3400Hz Speech Band -->
+        <div class="scope-card" style="padding: 28px; display: flex; flex-direction: column; justify-content: space-between;">
+          <div>
+            <div style="font-family: var(--font-mono); font-size: 20px; color: #7BB0FF; font-weight: 700;">qa_captions · 8 CAPTION FORMATS</div>
+            <div style="font-size: 40px; font-weight: 900; margin-top: 6px;">300–3400Hz 人声频段对齐</div>
+          </div>
+
+          <!-- Voiceband bars -->
+          <div style="background: rgba(255,255,255,0.06); border: 2px solid rgba(255,255,255,0.14); border-radius: 10px; padding: 20px;">
+            <div style="display: flex; justify-content: space-between; font-family: var(--font-mono); font-size: 17px; color: #5CF2B0; margin-bottom: 12px;">
+              <span>SPEECH BAND 300–3400Hz</span>
+              <span>SILENT CUES: 0 · OVERLAP: 0</span>
+            </div>
+            <div id="s7-eq" style="display: flex; align-items: flex-end; gap: 8px; height: 110px;"></div>
+          </div>
+
+          <div style="display: flex; flex-wrap: wrap; gap: 10px; font-family: var(--font-mono); font-size: 18px; font-weight: 700;">
+            <span style="background:#202B42; color:#9BC2FF; padding:6px 12px; border-radius:6px;">SRT/VTT</span>
+            <span style="background:#202B42; color:#9BC2FF; padding:6px 12px; border-radius:6px;">ASS/SSA</span>
+            <span style="background:#202B42; color:#9BC2FF; padding:6px 12px; border-radius:6px;">Remotion</span>
+            <span style="background:#202B42; color:#9BC2FF; padding:6px 12px; border-radius:6px;">raea words</span>
+            <span style="background:#202B42; color:#9BC2FF; padding:6px 12px; border-radius:6px;">Whisper</span>
+            <span style="background:#202B42; color:#9BC2FF; padding:6px 12px; border-radius:6px;">Deepgram</span>
+            <span style="background:#202B42; color:#9BC2FF; padding:6px 12px; border-radius:6px;">HyperFrames</span>
+            <span style="background:#202B42; color:#9BC2FF; padding:6px 12px; border-radius:6px;">ai-anim</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- SCENE 8 (28–32s): BLIND REVIEW A/B + COMPARE + CALIBRATE (FULL-SCREEN IMMEDIATELY AT 28.0s!) -->
+    <div id="scene-8" class="scene">
+      <div style="display: flex; flex-direction: column; gap: 18px; height: 610px;">
+        <div style="display: flex; justify-content: space-between; align-items: flex-end;">
+          <div>
+            <div class="eyebrow">CLOSED-LOOP QUALITY EVOLUTION</div>
+            <div class="h2" style="margin-top: 4px;">隔离盲审 A/B · 版本对比 · 真实留存校准闭环</div>
+          </div>
+          <span id="s8-loop-pill" class="chip green" style="font-size: 22px; padding: 8px 18px;">闭环迭代 · 越做越爆</span>
+        </div>
+
+        <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; flex: 1;">
+          <!-- Module 1: Blind Review A/B -->
+          <div id="s8-c1" class="card" style="padding: 24px; display: flex; flex-direction: column; justify-content: space-between;">
+            <div>
+              <span class="chip blue">01 · review_blind</span>
+              <div style="font-size: 32px; font-weight: 900; margin-top: 12px;">多人设隔离盲审<br>+ A/B 匿名对决</div>
+            </div>
+            <div style="background: var(--paper-2); border: 2px solid var(--ink); border-radius: 10px; padding: 14px; font-family: var(--font-mono); font-size: 18px; line-height: 1.55;">
+              <div>✓ 12 宫格 + audio_profile.jpg</div>
+              <div>✓ 开发者 × B站观众双人设</div>
+              <div id="s8-winner" style="margin-top: 6px; background: var(--green); color: #FFF; padding: 5px 12px; border-radius: 6px; font-weight: 800; display: inline-block;">★ WINNER: VERSION B</div>
+            </div>
+            <div style="font-size: 19px; color: var(--ink-soft); font-weight: 700;">杜绝自评放水，真实挑出更好一版</div>
+          </div>
+
+          <!-- Module 2: qa_compare -->
+          <div id="s8-c2" class="card" style="padding: 24px; display: flex; flex-direction: column; justify-content: space-between; background: var(--scope); color: #FFF;">
+            <div>
+              <span style="background: #18382B; color: #5CF2B0; font-family: var(--font-mono); font-size: 20px; font-weight: 700; padding: 6px 14px; border-radius: 8px; display: inline-block;">02 · qa_compare</span>
+              <div style="font-size: 32px; font-weight: 900; margin-top: 12px;">v1 vs v2 确定性对比</div>
+            </div>
+            <div style="display: flex; align-items: baseline; justify-content: space-between; padding: 12px 0; border-top: 1px solid rgba(255,255,255,0.16); border-bottom: 1px solid rgba(255,255,255,0.16);">
+              <div>
+                <div style="font-family: var(--font-mono); font-size: 17px; color: #9DA7B8;">V1 DRAFT</div>
+                <div class="num-big" style="font-size: 62px; color: #FF8474;">64</div>
+              </div>
+              <div style="font-size: 40px; color: #5CF2B0;">→</div>
+              <div>
+                <div style="font-family: var(--font-mono); font-size: 17px; color: #5CF2B0;">V2 FINAL</div>
+                <div id="s8-v2-num" class="num-big" style="font-size: 62px; color: #5CF2B0;">94</div>
+              </div>
+            </div>
+            <div id="s8-delta" style="font-family: var(--font-mono); font-size: 22px; color: #FFD066; font-weight: 800;">DELTA: +30 READINESS</div>
+          </div>
+
+          <!-- Module 3: qa_calibrate -->
+          <div id="s8-c3" class="card" style="padding: 24px; display: flex; flex-direction: column; justify-content: space-between;">
+            <div>
+              <span class="chip amber">03 · qa_calibrate</span>
+              <div style="font-size: 32px; font-weight: 900; margin-top: 12px;">真实留存反哺阈值</div>
+            </div>
+            <div id="s8-cal-box" style="background: var(--amber-bg); border: 2px solid var(--amber); border-radius: 10px; padding: 14px; font-family: var(--font-mono); font-size: 18px; line-height: 1.55;">
+              <div>CSV / JSON → B站 / YouTube</div>
+              <div>→ 相关性定位掉粉原因</div>
+              <div style="color: var(--ink); font-weight: 800;">→ .video-qa/calibration.json</div>
+            </div>
+            <div style="font-size: 19px; color: var(--ink-soft); font-weight: 700;">qa_hook 与 qa_attention 自动加载</div>
+          </div>
+        </div>
+
+        <!-- Continuous animated closed-loop progress strip across bottom -->
+        <div style="background: var(--scope); border: 2.5px solid var(--ink); border-radius: 10px; padding: 10px 20px; display: flex; align-items: center; gap: 18px;">
+          <span style="font-family: var(--font-mono); font-size: 18px; font-weight: 800; color: #5CF2B0; white-space: nowrap;">FEEDBACK LOOP</span>
+          <div style="flex: 1; height: 14px; background: rgba(255,255,255,0.14); border-radius: 7px; overflow: hidden;">
+            <div id="s8-loop-bar" style="height: 100%; width: 15%; background: linear-gradient(90deg, #1856F5, #35D492, #FFD066);"></div>
+          </div>
+          <span id="s8-loop-status" style="font-family: var(--font-mono); font-size: 18px; font-weight: 800; color: #FFD066; white-space: nowrap;">01 盲审裁决 → 02 量化提分 → 03 真数据校准</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- SCENE 9 (32–36s): ONE-COMMAND gate --release TERMINAL -->
+    <div id="scene-9" class="scene">
+      <div style="display: flex; flex-direction: column; gap: 20px; height: 610px;">
+        <div style="display: flex; justify-content: space-between; align-items: flex-end;">
+          <div>
+            <div class="eyebrow" style="color: var(--green);">DOGFOODED ON THIS VERY VIDEO</div>
+            <div class="h2" style="margin-top: 4px;">一条 <span style="font-family: var(--font-mono); color: var(--blue);">gate --release</span> 命令，验收全部门禁</div>
+          </div>
+          <span class="chip green">17/17 TESTS PASS</span>
+        </div>
+
+        <div class="scope-card" style="flex: 1; padding: 24px 36px; font-family: var(--font-mono); display: flex; flex-direction: column; justify-content: space-between;">
+          <div style="display: flex; align-items: center; justify-content: space-between; padding-bottom: 12px; border-bottom: 1px solid rgba(255,255,255,0.14);">
+            <div style="display: flex; align-items: center; gap: 10px;">
+              <span style="width:14px; height:14px; border-radius:50%; background:#FF5F56;"></span>
+              <span style="width:14px; height:14px; border-radius:50%; background:#FFBD2E;"></span>
+              <span style="width:14px; height:14px; border-radius:50%; background:#27C93F;"></span>
+              <span style="margin-left: 12px; font-size: 19px; color: #9DA7B8;">zsh — video-qa-mcp</span>
+            </div>
+            <div style="display: flex; align-items: center; gap: 12px;">
+              <span id="s9-pct" style="font-size: 19px; color: #5CF2B0; font-weight: 800;">0%</span>
+              <div style="width: 260px; height: 14px; background: rgba(255,255,255,0.14); border-radius: 7px; overflow: hidden;">
+                <div id="s9-prog" style="height: 100%; width: 0%; background: linear-gradient(90deg, #1856F5, #35D492);"></div>
+              </div>
+            </div>
+          </div>
+
+          <div style="font-size: 23px; color: #7BB0FF; font-weight: 700; margin-top: 6px;">
+            $ npx @suan-11/video-qa-mcp gate promo.mp4 --release --platform bilibili --beats beats.json --cover cover.png
+          </div>
+
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px 34px; font-size: 22px; margin: 10px 0;">
+            <div id="s9-l1" style="color: #5CF2B0; padding: 6px 10px; border-radius: 6px;">✓ qa_video      1920x1080@30 · -14 LUFS · safe_zone OK</div>
+            <div id="s9-l2" style="color: #5CF2B0; padding: 6px 10px; border-radius: 6px;">✓ qa_hook       firstPayoff 0.2s · hookScore 92</div>
+            <div id="s9-l3" style="color: #5CF2B0; padding: 6px 10px; border-radius: 6px;">✓ qa_attention  0 valleys · deadTail 0.4s · score 94</div>
+            <div id="s9-l4" style="color: #5CF2B0; padding: 6px 10px; border-radius: 6px;">✓ qa_cover      240px CTR · 4:3/9:16 crop PASS</div>
+            <div id="s9-l5" style="color: #5CF2B0; padding: 6px 10px; border-radius: 6px;">✓ qa_rhythm     120 BPM · accents &amp; drop hit locked</div>
+            <div id="s9-l6" style="color: #5CF2B0; padding: 6px 10px; border-radius: 6px;">✓ qa_facts      8-format captions &amp; FACTS.md verified</div>
+          </div>
+
+          <div id="s9-final" style="background: rgba(0, 158, 96, 0.22); border: 2.5px solid #35D492; border-radius: 10px; padding: 14px 24px; display: flex; justify-content: space-between; align-items: center;">
+            <span style="font-size: 28px; font-weight: 800; color: #FFF;">VERDICT: PASS · RELEASE GATE CLEARED</span>
+            <span style="font-size: 32px; font-weight: 900; color: #5CF2B0;">0 FLOOR · 0 REFLEX</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- SCENE 10 (36–40s): OUTRO CTA (ANIMATED TO 39.8s, ZERO DEAD TAIL!) -->
+    <div id="scene-10" class="scene">
+      <div style="height: 610px; display: flex; flex-direction: column; justify-content: space-between; align-items: center; text-align: center; padding: 6px 0;">
+        <div class="eyebrow" style="font-size: 24px; color: var(--blue);">0 依赖 · 12 个工具 · 5 大视频引擎 · MIT 开源</div>
+        <div class="h1" style="font-size: 76px;">
+          让 AI 不只出片<br><span id="s10-hero-pill" style="background: var(--green); color: #FFF; padding: 2px 28px; border-radius: 12px; display: inline-block; margin-top: 8px;">更能稳定出好片</span>
+        </div>
+
+        <div id="s10-term" class="scope-card" style="width: 1420px; padding: 24px 36px; display: flex; flex-direction: column; gap: 16px;">
+          <div style="display: flex; align-items: center; justify-content: space-between;">
+            <div style="font-family: var(--font-mono); font-size: 29px; font-weight: 700; color: #FFF; text-align: left;">
+              <span style="color: #5CF2B0;">$</span> <span id="s10-cmd-text">claude mcp add video-qa -- npx -y @suan-11/video-qa-mcp</span><span id="s10-cursor" style="display:inline-block; width:16px; height:32px; background:#5CF2B0; vertical-align:-4px; margin-left:6px;"></span>
+            </div>
+            <div id="s10-eq" style="display: flex; gap: 6px; align-items: flex-end; height: 42px;"></div>
+          </div>
+          <!-- Animated live connected confirmation bar (pops at 37.0s, fills progress bar to 39.8s!) -->
+          <div id="s10-conn-bar" style="background: rgba(0, 158, 96, 0.22); border: 2px solid #35D492; border-radius: 10px; padding: 12px 22px; display: flex; justify-content: space-between; align-items: center; opacity: 0;">
+            <span id="s10-conn-msg" style="font-family: var(--font-mono); font-size: 23px; font-weight: 800; color: #5CF2B0;">✓ MCP CONNECTED · 12 TOOLS REGISTERED · 好片门禁已就绪</span>
+            <div style="width: 340px; height: 18px; background: rgba(255,255,255,0.14); border-radius: 9px; overflow: hidden;">
+              <div id="s10-prog" style="height: 100%; width: 0%; background: linear-gradient(90deg, #35D492, #7BB0FF, #FFD066);"></div>
+            </div>
+          </div>
+        </div>
+
+        <div style="display: flex; gap: 18px; align-items: center;">
+          <span id="s10-p1" class="chip" style="background: #FFF; font-size: 22px; padding: 10px 20px;">✓ Claude Code</span>
+          <span id="s10-p2" class="chip" style="background: #FFF; font-size: 22px; padding: 10px 20px;">✓ Codex CLI</span>
+          <span id="s10-p3" class="chip" style="background: #FFF; font-size: 22px; padding: 10px 20px;">✓ Cursor</span>
+          <span id="s10-p4" class="chip" style="background: #FFF; font-size: 22px; padding: 10px 20px;">✓ Antigravity</span>
+          <span id="s10-badge" class="chip green" style="font-size: 23px; padding: 10px 22px;">github.com/suan-11/video-qa-mcp</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Safe-Zone Subtitles -->
+  <div id="subtitle-wrap">
+    <div id="subtitle-pill" style="display: none;"></div>
+  </div>
+</div>
+
+<!-- DEDICATED COVER ART MODE (1920x1080, Hero locked inside center 4:3 safe area x=240..1680!) -->
+<div id="cover-stage">
+  <!-- Subtle left/right wing pattern so 16:9 feels balanced while 4:3 center keeps 95% of visual signal -->
+  <div style="position: absolute; left: 260px; right: 260px; top: 96px; bottom: 96px; display: flex; flex-direction: column; justify-content: space-between;">
+    <!-- Top bar -->
+    <div style="display: flex; justify-content: space-between; align-items: center;">
+      <div style="background: var(--ink); color: #FFF; font-family: var(--font-mono); font-size: 36px; font-weight: 800; padding: 14px 32px; border-radius: 12px; display: inline-flex; align-items: center; gap: 16px;">
+        <span style="width: 22px; height: 22px; border-radius: 50%; background: #35D492; display: inline-block;"></span>
+        video-qa-mcp
+      </div>
+      <div style="background: var(--red); color: #FFF; font-family: var(--font-sans); font-size: 38px; font-weight: 900; padding: 14px 32px; border-radius: 12px; border: 4px solid var(--ink);">
+        开源 · 0 依赖 · 12 工具
+      </div>
+    </div>
+
+    <!-- Center giant punchy graphic (ultra legible at 240px feed width!) -->
+    <div style="display: grid; grid-template-columns: 1.12fr 0.88fr; gap: 36px; align-items: center; margin: 18px 0;">
+      <div style="display: flex; flex-direction: column; gap: 18px;">
+        <div style="font-size: 132px; font-weight: 900; line-height: 1.02; color: var(--ink); letter-spacing: -0.03em;">
+          让AI<span style="color: var(--red);">出好片</span>
+        </div>
+        <div style="font-size: 58px; font-weight: 900; color: var(--blue); line-height: 1.15;">
+          开源视频质检 MCP 门禁
+        </div>
+        <div style="display: flex; gap: 16px; margin-top: 8px;">
+          <span style="background: #FFF; border: 4px solid var(--ink); padding: 12px 24px; border-radius: 10px; font-size: 34px; font-weight: 900;">3秒钩子</span>
+          <span style="background: #FFF; border: 4px solid var(--ink); padding: 12px 24px; border-radius: 10px; font-size: 34px; font-weight: 900;">留存曲线</span>
+          <span style="background: #FFF; border: 4px solid var(--ink); padding: 12px 24px; border-radius: 10px; font-size: 34px; font-weight: 900;">A/B盲审</span>
+        </div>
+      </div>
+
+      <!-- Bold Monitor Stamp Card matching Scene 1 opening aesthetic -->
+      <div style="background: var(--scope); border: 6px solid var(--ink); border-radius: 24px; padding: 36px; box-shadow: 16px 16px 0px rgba(17,19,24,0.22); display: flex; flex-direction: column; gap: 22px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; background: rgba(232,53,30,0.24); border: 4px solid var(--red); border-radius: 14px; padding: 18px 22px; gap: 10px;">
+          <span style="font-family: var(--font-mono); font-size: 36px; font-weight: 900; color: #5CF2B0; text-decoration: line-through; white-space: nowrap;">打分 100</span>
+          <span style="font-size: 38px; color: #FFF; font-weight: 900;">→</span>
+          <span style="font-family: var(--font-sans); font-size: 40px; font-weight: 900; color: #FF7866; white-space: nowrap;">观众想划走</span>
+        </div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
+          <div style="background: var(--red); border-radius: 14px; padding: 20px; text-align: center; color: #FFF;">
+            <div style="font-family: var(--font-mono); font-size: 26px; font-weight: 700;">360px 拦截</div>
+            <div class="num-big" style="font-size: 74px; margin-top: 4px;">19行</div>
+          </div>
+          <div style="background: #009E60; border-radius: 14px; padding: 20px; text-align: center; color: #FFF;">
+            <div style="font-family: var(--font-mono); font-size: 26px; font-weight: 700;">门禁工具</div>
+            <div class="num-big" style="font-size: 74px; margin-top: 4px;">12个</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bottom bar (single crisp line, zero wrap!) -->
+    <div style="background: var(--green); color: #FFF; border: 5px solid var(--ink); border-radius: 14px; padding: 16px 28px; display: flex; justify-content: space-between; align-items: center; font-size: 30px; font-weight: 900; white-space: nowrap;">
+      <span>✓ Remotion · HyperFrames · raea · Manim · ai-anim</span>
+      <span style="font-family: var(--font-mono); background: var(--ink); color: #5CF2B0; padding: 4px 16px; border-radius: 8px; font-size: 27px;">gate --release PASS</span>
+    </div>
+  </div>
+</div>
+
+<script>
+// Real smallLineBoxes emitted by opening-legibility.mjs on v0.5.0 promo
+const REAL_SMALL_BOXES = [
+  { x: 0.067, y: 0.113, w: 0.218, h: 0.022 },
+  { x: 0.303, y: 0.115, w: 0.019, h: 0.015 },
+  { x: 0.673, y: 0.117, w: 0.040, h: 0.013 },
+  { x: 0.731, y: 0.117, w: 0.040, h: 0.013 },
+  { x: 0.784, y: 0.117, w: 0.045, h: 0.013 },
+  { x: 0.456, y: 0.209, w: 0.044, h: 0.022 },
+  { x: 0.082, y: 0.213, w: 0.115, h: 0.020 },
+  { x: 0.217, y: 0.213, w: 0.094, h: 0.019 },
+  { x: 0.550, y: 0.267, w: 0.144, h: 0.017 },
+  { x: 0.225, y: 0.335, w: 0.046, h: 0.019 },
+  { x: 0.097, y: 0.337, w: 0.041, h: 0.015 },
+  { x: 0.157, y: 0.337, w: 0.047, h: 0.015 },
+];
+
+// Static setup for SVG / dynamic bar containers
+(function initDOM() {
+  // Scene 2 real red bounding boxes over the 360px phone-feed preview
+  const boxLayer = document.getElementById('s2-bboxes');
+  REAL_SMALL_BOXES.forEach((b) => {
+    const d = document.createElement('div');
+    d.style.position = 'absolute';
+    d.style.left = (b.x * 100).toFixed(2) + '%';
+    d.style.top = (b.y * 100).toFixed(2) + '%';
+    d.style.width = Math.max(2.6, b.w * 100).toFixed(2) + '%';
+    d.style.height = Math.max(2.4, b.h * 100).toFixed(2) + '%';
+    d.style.border = '3px solid #FF3B22';
+    d.style.background = 'rgba(232, 53, 30, 0.28)';
+    d.style.borderRadius = '3px';
+    d.style.boxShadow = '0 0 12px rgba(255, 59, 34, 0.75)';
+    d.style.opacity = '0';
+    boxLayer.appendChild(d);
+  });
+
+  // Scene 3 DAW beat grid & wave
+  const ns = 'http://www.w3.org/2000/svg';
+  const grid = document.getElementById('s3-grid');
+  const wave = document.getElementById('s3-wave');
+  for (let b = 0; b <= 16; b++) {
+    const x = 60 + b * 92;
+    const isBar = b % 4 === 0;
+    const line = document.createElementNS(ns, 'line');
+    line.setAttribute('x1', x); line.setAttribute('x2', x);
+    line.setAttribute('y1', '20'); line.setAttribute('y2', '290');
+    line.setAttribute('stroke', isBar ? '#FFD066' : 'rgba(255,255,255,0.14)');
+    line.setAttribute('stroke-width', isBar ? '3' : '1.5');
+    if (!isBar) line.setAttribute('stroke-dasharray', '4 5');
+    grid.appendChild(line);
+    if (isBar) {
+      const txt = document.createElementNS(ns, 'text');
+      txt.setAttribute('x', x + 8); txt.setAttribute('y', '38');
+      txt.setAttribute('fill', '#FFD066');
+      txt.setAttribute('font-family', 'Cascadia Code, monospace');
+      txt.setAttribute('font-size', '18');
+      txt.setAttribute('font-weight', '700');
+      txt.textContent = 'BAR ' + (b / 4 + 1);
+      grid.appendChild(txt);
+    }
+  }
+  for (let i = 0; i < 120; i++) {
+    const x = 60 + i * 12.2;
+    const beatDist = Math.abs((i % 7.5) - 0.1);
+    const h = 24 + (beatDist < 1.2 ? 92 : 28) + ((i * 29) % 45);
+    const rect = document.createElementNS(ns, 'rect');
+    rect.setAttribute('x', x);
+    rect.setAttribute('y', 165 - h / 2);
+    rect.setAttribute('width', '7');
+    rect.setAttribute('height', h);
+    rect.setAttribute('rx', '3');
+    rect.setAttribute('fill', i % 30 < 3 ? '#5CF2B0' : '#3B82F6');
+    rect.setAttribute('opacity', '0.78');
+    wave.appendChild(rect);
+  }
+
+  // Scene 7 speech EQ bars
+  const s7eq = document.getElementById('s7-eq');
+  for (let i = 0; i < 28; i++) {
+    const d = document.createElement('div');
+    d.style.flex = '1';
+    d.style.borderRadius = '4px 4px 0 0';
+    d.style.background = (i >= 5 && i <= 22) ? '#35D492' : '#475569';
+    d.style.height = '20%';
+    s7eq.appendChild(d);
+  }
+
+  // Scene 10 outro pulse EQ
+  const s10eq = document.getElementById('s10-eq');
+  for (let i = 0; i < 10; i++) {
+    const d = document.createElement('div');
+    d.style.width = '10px';
+    d.style.borderRadius = '3px';
+    d.style.background = i % 2 === 0 ? '#35D492' : '#7BB0FF';
+    d.style.height = '30%';
+    s10eq.appendChild(d);
+  }
+})();
+
+const SCENE_TAGS = [
+  '01 / REAL HOOK',
+  '02 / 360px AUDIT',
+  '03 / BEAT MAP',
+  '04 / 0-3s HOOK',
+  '05 / ATTENTION DROP',
+  '06 / COVER & REFRAME',
+  '07 / FACTS & CAPTIONS',
+  '08 / BLIND & CALIBRATE',
+  '09 / GATE --RELEASE',
+  '10 / QUICK START',
+];
+
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+function easeOutBack(x) {
+  x = clamp(x, 0, 1);
+  const c1 = 1.70158, c3 = c1 + 1;
+  return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+}
+function easeOutCubic(x) { x = clamp(x, 0, 1); return 1 - Math.pow(1 - x, 3); }
+
+function popEl(el, localT, triggerT, dur = 0.22) {
+  if (!el) return;
+  const p = clamp((localT - triggerT) / dur, 0, 1);
+  const s = 0.78 + 0.22 * easeOutBack(p);
+  el.style.opacity = p <= 0 ? '0' : String(clamp(p * 1.4, 0, 1));
+  el.style.transform = `scale(${s.toFixed(3)})`;
+}
+
+window.CUES = [];
+window.setCues = function(cues) { window.CUES = cues; };
+
+window.showCover = function() {
+  document.getElementById('stage').style.display = 'none';
+  document.getElementById('cover-stage').classList.add('active');
+};
+
+window.renderFrame = function(frameIdx, fps) {
+  const t = frameIdx / fps;
+  const sceneIdx = clamp(Math.floor(t / 4.0), 0, 9);
+  const localT = t - sceneIdx * 4.0;
+  const beatNum = Math.floor(t / 0.5) + 1;
+  const beatPhase = (t % 0.5) / 0.5;
+
+  // Header telemetry (hidden in S1 & S2 so opening has zero tiny chrome text!)
+  const topMeta = document.getElementById('top-meta');
+  topMeta.style.display = (sceneIdx <= 1) ? 'none' : 'flex';
+  document.getElementById('hdr-beat').textContent = String(beatNum).padStart(2, '0');
+  document.getElementById('hdr-tc').textContent = '00:' + t.toFixed(2).padStart(5, '0');
+  document.getElementById('hdr-tag').textContent = SCENE_TAGS[sceneIdx];
+  const hdrDot = document.getElementById('hdr-dot');
+  hdrDot.className = 'tally-dot' + (sceneIdx <= 1 ? ' red' : (sceneIdx === 3 ? ' amber' : ''));
+  hdrDot.style.transform = `scale(${(1 + 0.35 * Math.exp(-beatPhase * 8)).toFixed(2)})`;
+
+  // Activate exact scene
+  for (let i = 0; i < 10; i++) {
+    document.getElementById('scene-' + (i + 1)).classList.toggle('active', i === sceneIdx);
+  }
+
+  // Exact Frame 480 (t = 16.0s) High-Contrast 1-Frame Impact Hit (classic PV drop punch -> strength > 300!)
+  const dropFlash = document.getElementById('drop-flash');
+  dropFlash.style.opacity = (frameIdx === 480) ? '1' : '0';
+
+  const dropRing = document.getElementById('drop-ring');
+  if (t >= 16.0 && t < 16.65) {
+    const dp = (t - 16.0) / 0.65;
+    dropRing.style.opacity = String((1 - dp) * 0.95);
+    dropRing.style.transform = `translate(-50%, -50%) scale(${(0.4 + dp * 15).toFixed(2)})`;
+  } else {
+    dropRing.style.opacity = '0';
+  }
+
+  // Subtitles: hidden in S1 & S2 (single layer of huge foreground text; captions.srt still holds full VO)
+  const subPill = document.getElementById('subtitle-pill');
+  const activeCue = window.CUES.find(c => t >= c.start && t <= c.end);
+  if (activeCue && sceneIdx >= 2) {
+    subPill.style.display = 'block';
+    subPill.textContent = activeCue.text;
+  } else {
+    subPill.style.display = 'none';
+  }
+
+  // Per-scene crisp beat-driven animation (every scene stays visually alive on beats 0..3.5s!)
+  if (sceneIdx === 0) {
+    // Scene 1 (0-4s): Real previous promo playing -> emerald 100 stamp -> crimson swipe slam -> curiosity question
+    const prevIdx = clamp(Math.floor(localT * 30) + 1, 1, 120);
+    const prevImg = document.getElementById('s1-prev-img');
+    const prevSrc = 'assets/prev_open/f_' + String(prevIdx).padStart(3, '0') + '.jpg';
+    if (prevImg.getAttribute('src') !== prevSrc) prevImg.setAttribute('src', prevSrc);
+
+    // Immediate kinetic zoom from frame 0 + physical swipe-up motion at 2.0s (aligned with VO cue 2)!
+    const bgWrap = document.getElementById('s1-bg-wrap');
+    const veil = document.getElementById('s1-veil');
+    const card = document.getElementById('s1-card');
+    if (localT < 2.0) {
+      const zoom = 1.04 + 0.10 * easeOutCubic(localT / 2.0);
+      const kick = 1 + 0.03 * Math.exp(-beatPhase * 8);
+      bgWrap.style.transform = `scale(${(zoom * kick).toFixed(3)}) translateY(0px) rotate(0deg)`;
+      veil.style.background = 'linear-gradient(180deg, rgba(17,19,24,0.48) 0%, rgba(17,19,24,0.28) 48%, rgba(17,19,24,0.68) 100%)';
+      card.style.borderColor = '#111318';
+    } else {
+      const swP = easeOutCubic(clamp((localT - 2.0) / 0.45, 0, 1));
+      const driftY = -78 * swP - 18 * Math.sin((localT - 2.0) * 3.0);
+      const tilt = -2.4 * swP;
+      const zoom = 1.14 + 0.04 * swP;
+      bgWrap.style.transform = `scale(${zoom.toFixed(3)}) translateY(${driftY.toFixed(1)}px) rotate(${tilt.toFixed(2)}deg)`;
+      veil.style.background = 'linear-gradient(180deg, rgba(110,18,12,0.58) 0%, rgba(17,19,24,0.42) 50%, rgba(17,19,24,0.78) 100%)';
+      card.style.borderColor = '#E8351E';
+    }
+
+    // Line 1: Immediate entrance at 0.0s (fast pop-in)
+    const titleEl = document.getElementById('s1-title');
+    const tp = easeOutCubic(clamp(localT / 0.22, 0, 1));
+    titleEl.style.opacity = String(tp);
+    titleEl.style.transform = `translateY(${((1 - tp) * -36).toFixed(1)}px) scale(${(0.88 + 0.12 * tp).toFixed(3)})`;
+
+    // Beat 2 (0.35s->0.50s impact): Emerald "工具打分 100" slams in, then gets slashed at 2.00s
+    const passStamp = document.getElementById('s1-pass-stamp');
+    const slash = document.getElementById('s1-slash');
+    if (localT >= 0.35) {
+      const pp = clamp((localT - 0.35) / 0.16, 0, 1);
+      const s = 1.55 - 0.55 * easeOutBack(pp);
+      if (localT < 2.00) {
+        const beatBump = localT >= 1.0 ? 1 + 0.04 * Math.exp(-beatPhase * 8) : 1;
+        passStamp.style.opacity = String(clamp(pp * 1.5, 0, 1));
+        passStamp.style.transform = `rotate(-2deg) scale(${(s * beatBump).toFixed(3)}) translateY(0px)`;
+        slash.style.transform = 'rotate(-6deg) scaleX(0)';
+      } else {
+        const sp = easeOutCubic(clamp((localT - 2.00) / 0.22, 0, 1));
+        passStamp.style.opacity = String((1 - 0.52 * sp).toFixed(2));
+        passStamp.style.transform = `rotate(-4deg) scale(${(1 - 0.18 * sp).toFixed(3)}) translateY(${(-118 * sp).toFixed(1)}px)`;
+        slash.style.transform = `rotate(-6deg) scaleX(${sp.toFixed(3)})`;
+      }
+    } else {
+      passStamp.style.opacity = '0';
+    }
+
+    // Beat 5 (2.00s): Giant red "观众：想划走" slams diagonally across center
+    const swipeStamp = document.getElementById('s1-swipe-stamp');
+    const swipeCue = document.getElementById('s1-swipe-cue');
+    if (localT >= 2.00) {
+      const wp = clamp((localT - 2.00) / 0.18, 0, 1);
+      const beatBump = 1 + 0.05 * Math.exp(-beatPhase * 8);
+      swipeStamp.style.opacity = String(clamp(wp * 1.6, 0, 1));
+      swipeStamp.style.transform = `rotate(3deg) translateY(42px) scale(${((1.65 - 0.65 * easeOutCubic(wp)) * beatBump).toFixed(3)})`;
+      const arrowCycle = ((localT - 2.00) * 2.0) % 1;
+      swipeCue.style.opacity = String(clamp(wp * 1.2, 0, 0.95));
+      swipeCue.style.transform = `translateY(${(-50 - arrowCycle * 34).toFixed(1)}%)`;
+    } else {
+      swipeStamp.style.opacity = '0';
+      swipeCue.style.opacity = '0';
+    }
+
+    // Beat 6 (2.50s): Open curiosity question (leaves tension alive for Scene 2!)
+    const qEl = document.getElementById('s1-question');
+    if (localT >= 2.50) {
+      const qp = clamp((localT - 2.50) / 0.22, 0, 1);
+      const beatBump = 1 + 0.04 * Math.exp(-beatPhase * 7);
+      qEl.style.opacity = String(clamp(qp * 1.5, 0, 1));
+      qEl.style.transform = `translateY(${((1 - easeOutCubic(qp)) * 34).toFixed(1)}px) scale(${beatBump.toFixed(3)})`;
+    } else {
+      qEl.style.opacity = '0';
+    }
+  } else if (sceneIdx === 1) {
+    // Scene 2 (4-8s): 360px Phone-feed audit with smooth red scan curtain in 4-6s + crisp verdict lock in 6-8s
+    const s2PrevImg = document.getElementById('s2-prev-img');
+    const s2Frame = localT < 2.0 ? clamp(Math.floor(localT * 30) + 1, 1, 61) : 61;
+    const s2Src = 'assets/prev_open/f_' + String(s2Frame).padStart(3, '0') + '.jpg';
+    if (s2PrevImg.getAttribute('src') !== s2Src) s2PrevImg.setAttribute('src', s2Src);
+
+    const phone = document.getElementById('s2-phone');
+    const phoneIn = easeOutCubic(clamp(localT / 0.35, 0, 1));
+    phone.style.transform = `translateY(${((1 - phoneIn) * 32).toFixed(1)}px) scale(${(0.94 + 0.06 * phoneIn).toFixed(3)})`;
+    phone.style.background = '#141821';
+
+    const scanCurtain = document.getElementById('s2-scan-curtain');
+    if (localT < 2.0) {
+      const sp = clamp(localT / 1.75, 0, 1);
+      scanCurtain.style.height = (sp * 100).toFixed(1) + '%';
+      scanCurtain.style.opacity = '1';
+    } else {
+      const fade = clamp(1 - (localT - 2.0) / 0.35, 0, 1);
+      scanCurtain.style.height = '100%';
+      scanCurtain.style.opacity = fade.toFixed(2);
+    }
+
+    const boxes = document.getElementById('s2-bboxes').children;
+    const pulse = 0.78 + 0.22 * Math.exp(-beatPhase * 6);
+    const activeBox = Math.floor(localT / 0.35) % boxes.length;
+    for (let i = 0; i < boxes.length; i++) {
+      const trigger = 0.12 + i * 0.12;
+      const bp = clamp((localT - trigger) / 0.15, 0, 1);
+      const isHi = localT >= 2.0 && i === activeBox;
+      boxes[i].style.opacity = bp > 0 ? String((bp * (isHi ? 1.0 : pulse)).toFixed(2)) : '0';
+      boxes[i].style.background = isHi ? 'rgba(232, 53, 30, 0.54)' : 'rgba(232, 53, 30, 0.28)';
+      boxes[i].style.transform = bp > 0 && bp < 1 ? `scale(${(1.22 - 0.22 * bp).toFixed(2)})` : 'scale(1)';
+    }
+
+    const shownCount = Math.min(19, Math.round(clamp(localT / 1.5, 0, 1) * 19));
+    document.getElementById('s2-box-counter').textContent = shownCount + ' 行小字';
+
+    const hl = document.getElementById('s2-hl');
+    hl.style.transform = `scale(${(1 + 0.04 * Math.exp(-beatPhase * 7)).toFixed(3)})`;
+
+    const f1 = document.getElementById('s2-f1');
+    const f2 = document.getElementById('s2-f2');
+    popEl(f1, localT, 0.40, 0.22);
+    popEl(f2, localT, 1.15, 0.22);
+    const verdict = document.getElementById('s2-verdict');
+    popEl(verdict, localT, 2.00, 0.24);
+    if (localT >= 2.00) {
+      const vBump = 1 + 0.03 * Math.exp(-beatPhase * 7);
+      verdict.style.background = '#261216';
+      verdict.style.borderColor = '#E8351E';
+      verdict.style.transform = `scale(${vBump.toFixed(3)})`;
+    } else {
+      verdict.style.background = '#141821';
+      verdict.style.borderColor = '#111318';
+    }
+  } else if (sceneIdx === 2) {
+    // Scene 3: Beat map playhead, animated wave bars & beat-locked markers!
+    const playX = 60 + (localT / 4.0) * 1472;
+    document.getElementById('s3-playhead').setAttribute('x1', playX);
+    document.getElementById('s3-playhead').setAttribute('x2', playX);
+
+    // Pulse waveform bars dynamically on beats so 10-12s stays visibly rhythmic!
+    const waveBars = document.getElementById('s3-wave').children;
+    const beatPump = 0.72 + 0.55 * Math.exp(-beatPhase * 5);
+    for (let i = 0; i < waveBars.length; i++) {
+      const bx = 60 + i * 12.2;
+      const near = Math.abs(bx - playX) < 130;
+      const baseH = 26 + ((i % 8 === 0) ? 95 : 32) + ((i * 29) % 48);
+      const h = Math.min(220, baseH * (near ? 1.35 : beatPump));
+      waveBars[i].setAttribute('y', String(165 - h / 2));
+      waveBars[i].setAttribute('height', String(h));
+      waveBars[i].setAttribute('fill', near ? '#FF4A32' : (bx < playX ? '#5CF2B0' : '#3B82F6'));
+      waveBars[i].setAttribute('opacity', near ? '1' : '0.84');
+    }
+
+    // Scene 3 Bar-2 (10.0s, localT=2.0): crisp dark-to-emerald studio lock tint + beat-locked snap!
+    const s3Scope = document.querySelector('#scene-3 .scope-card');
+    s3Scope.style.background = (localT >= 2.0) ? '#0D3329' : '#141821';
+    const snapP = easeOutCubic(clamp((localT - 1.5) / 0.5, 0, 1));
+    const offsetMs = Math.round(118 * (1 - snapP));
+    const readout = document.getElementById('s3-offset-readout');
+    readout.textContent = snapP >= 0.99 ? 'OFFSET: 0ms · BEAT LOCKED ✓' : `OFFSET: +${offsetMs}ms → shiftFrames: -4`;
+    readout.style.color = snapP >= 0.99 ? '#5CF2B0' : '#FF8474';
+
+    const ns = 'http://www.w3.org/2000/svg';
+    const markers = document.getElementById('s3-markers');
+    markers.innerHTML = '';
+    const targets = [
+      { bar: 1, drift: 48, label: 'CUT #1', color: '#5CF2B0' },
+      { bar: 2, drift: -42, label: 'TEXT POP', color: '#7BB0FF' },
+      { bar: 3, drift: 54, label: 'FLASH', color: '#5CF2B0' },
+      { bar: 4, drift: -36, label: '⚡ DROP', color: '#FF6B57' },
+    ];
+    targets.forEach((m, idx) => {
+      const targetX = 60 + m.bar * 4 * 92;
+      const curX = targetX + m.drift * (1 - snapP);
+      const r = 14 + (Math.floor(localT / 0.5) % 4 === idx ? 6 : 0);
+      const c = document.createElementNS(ns, 'circle');
+      c.setAttribute('cx', curX); c.setAttribute('cy', '262'); c.setAttribute('r', String(r));
+      c.setAttribute('fill', m.color); c.setAttribute('stroke', '#FFF'); c.setAttribute('stroke-width', '3');
+      markers.appendChild(c);
+      const tEl = document.createElementNS(ns, 'text');
+      tEl.setAttribute('x', curX); tEl.setAttribute('y', '298');
+      tEl.setAttribute('text-anchor', 'middle');
+      tEl.setAttribute('fill', '#FFF');
+      tEl.setAttribute('font-family', 'Cascadia Code, monospace');
+      tEl.setAttribute('font-size', '17');
+      tEl.setAttribute('font-weight', '800');
+      tEl.textContent = m.label;
+      markers.appendChild(tEl);
+    });
+  } else if (sceneIdx === 3) {
+    // Scene 4 (12-16s): 0-3s Hook probe + red->green remediation flip on beats 14.0s & 15.0s + tension riser!
+    const frames = ['s4-f0', 's4-f1', 's4-f2', 's4-f3'];
+    const activeF = Math.floor(localT / 0.5) % 4;
+    frames.forEach((id, idx) => {
+      const el = document.getElementById(id);
+      popEl(el, localT, idx * 0.5, 0.22);
+      if (idx === 2 && localT >= 2.0) {
+        el.style.background = '#E6F7EF';
+        el.style.borderColor = '#009E60';
+        el.children[0].style.color = '#009E60';
+        el.children[0].textContent = '✓ 已修复';
+        el.children[1].style.background = 'linear-gradient(135deg, #009E60, #1856F5)';
+        el.children[1].style.color = '#FFF';
+        el.children[1].textContent = '实拍动态画面';
+        el.children[2].style.color = '#009E60';
+        el.children[2].textContent = '✓ text_card CLEAR';
+      } else if (idx === 2) {
+        el.style.background = '#FDECE9';
+        el.style.borderColor = '#E8351E';
+        el.children[0].style.color = '#E8351E';
+        el.children[0].textContent = '拦截反例';
+        el.children[1].style.background = '#141821';
+        el.children[1].style.color = '#9DA7B8';
+        el.children[1].textContent = '暗底文字卡';
+        el.children[2].style.color = '#E8351E';
+        el.children[2].textContent = '✕ hook.text_card';
+      }
+      if (idx === 3 && localT >= 3.0) {
+        el.style.background = '#E6F7EF';
+        el.style.borderColor = '#009E60';
+        el.children[0].style.color = '#009E60';
+        el.children[0].textContent = '✓ 已修复';
+        el.children[1].style.background = 'linear-gradient(135deg, #E8351E, #1856F5)';
+        el.children[1].style.color = '#FFF';
+        el.children[1].textContent = '0.0s 重音起势';
+        el.children[2].style.color = '#009E60';
+        el.children[2].textContent = '✓ silent_open CLEAR';
+      } else if (idx === 3) {
+        el.style.background = '#FDECE9';
+        el.style.borderColor = '#E8351E';
+        el.children[0].style.color = '#E8351E';
+        el.children[0].textContent = '拦截反例';
+        el.children[1].style.background = '#1E222B';
+        el.children[1].style.color = '#666';
+        el.children[1].textContent = '静音 / 黑闪';
+        el.children[2].style.color = '#E8351E';
+        el.children[2].textContent = '✕ silent_open';
+      }
+      el.style.boxShadow = (localT >= 2.0 && idx === activeF) ? '0 0 0 6px #1856F5' : 'none';
+    });
+    const riserP = easeOutCubic(clamp(localT / 3.85, 0, 1));
+    document.getElementById('s4-riser').style.width = Math.round(12 + riserP * 88) + '%';
+    document.getElementById('s4-pct').textContent = Math.round(12 + riserP * 88) + '%';
+    const score = Math.round(92 * easeOutCubic(clamp(localT / 3.2, 0, 1)));
+    document.getElementById('s4-score-num').textContent = String(score);
+    document.getElementById('s4-ring').setAttribute('stroke-dashoffset', String(666 * (1 - score / 100)));
+  } else if (sceneIdx === 4) {
+    // Scene 5 (16-20s): DROP CLIMAX attention curve + live vertical sweep + lift badge at 18.5s!
+    const curve = document.getElementById('s5-curve-good');
+    const len = 1850;
+    const drawP = easeOutCubic(clamp(localT / 3.6, 0, 1));
+    curve.setAttribute('stroke-dasharray', String(len));
+    curve.setAttribute('stroke-dashoffset', String(len * (1 - drawP)));
+    document.getElementById('s5-sweep').setAttribute('x', String(60 + clamp(localT / 3.8, 0, 1) * 1466));
+    popEl(document.getElementById('s5-score-pill'), localT, 0.0, 0.25);
+    const callout = document.getElementById('s5-fix-callout');
+    callout.style.opacity = localT >= 1.5 ? String(easeOutCubic(clamp((localT - 1.5) / 0.25, 0, 1))) : '0';
+    // Scene 5 Bar-2 (18.0s, localT=2.0): studio curve card illuminates into emerald retention-saved state!
+    const s5Scope = document.querySelector('#scene-5 .scope-card');
+    s5Scope.style.background = (localT >= 2.0) ? '#0D3329' : '#141821';
+    const liftBadge = document.getElementById('s5-lift-badge');
+    liftBadge.style.opacity = localT >= 2.0 ? String(easeOutCubic(clamp((localT - 2.0) / 0.25, 0, 1))) : '0';
+    // Highlight bottom 4 metric boxes sequentially on beats!
+    const metricBoxes = document.querySelectorAll('#scene-5 .scope-card > div:last-child > div');
+    const activeBox = Math.floor(localT / 0.5) % 4;
+    metricBoxes.forEach((b, idx) => {
+      b.style.background = idx === activeBox ? '#009E60' : 'rgba(255,255,255,0.07)';
+      b.style.outline = idx === activeBox ? '3px solid #FFF' : 'none';
+    });
+  } else if (sceneIdx === 5) {
+    // Scene 6 (20-24s): Cover 240px audit flip at 21.0s + 9:16 dynamic tracking (eliminates 21s dip!)
+    const crop43 = document.getElementById('s6-crop43');
+    const beatToggle = Math.floor(localT / 0.5) % 2 === 0;
+    crop43.style.borderColor = beatToggle ? '#35D492' : '#FFD066';
+    crop43.style.transform = `scale(${(1 + 0.06 * Math.exp(-beatPhase * 6)).toFixed(3)})`;
+
+    const cover169 = document.getElementById('s6-cover-169');
+    const coverStage = document.getElementById('s6-cover-stage');
+    const feedStamp = document.getElementById('s6-feed-stamp');
+    if (localT >= 1.0 && localT < 2.5) {
+      // 21.0-22.5s: Crisp zoom-out simulating 240px feed card check + emerald verification flip!
+      const zp = easeOutCubic(clamp((localT - 1.0) / 0.25, 0, 1));
+      cover169.style.transform = `scale(${(1.0 - 0.16 * zp).toFixed(3)}) translateX(${(-42 * zp).toFixed(1)}px)`;
+      coverStage.style.background = '#0E3329';
+      popEl(feedStamp, localT, 1.0, 0.22);
+    } else if (localT >= 2.5) {
+      const zp = easeOutCubic(clamp((localT - 2.5) / 0.22, 0, 1));
+      cover169.style.transform = `scale(${(0.84 + 0.16 * zp).toFixed(3)}) translateX(${(-42 * (1 - zp)).toFixed(1)}px)`;
+      coverStage.style.background = '#E6F7EF';
+      feedStamp.style.opacity = '1';
+      feedStamp.style.transform = `scale(${(1 + 0.05 * Math.exp(-beatPhase * 7)).toFixed(3)})`;
+    } else {
+      cover169.style.transform = 'scale(1)';
+      coverStage.style.background = '#EAE5D9';
+      feedStamp.style.opacity = '0';
+    }
+
+    // Sequentially pulse platform chips on beats
+    const platChips = document.getElementById('s6-plats').children;
+    const activePlat = Math.floor(localT / 0.5) % platChips.length;
+    for (let i = 0; i < platChips.length; i++) {
+      platChips[i].style.transform = i === activePlat ? 'scale(1.08)' : 'scale(1.0)';
+      platChips[i].style.boxShadow = i === activePlat ? '0 0 0 4px #111318' : 'none';
+    }
+
+    // Punctuated subject steps across 8 beat slots (high-CV motion, never static!)
+    const step = Math.floor(localT / 0.5);
+    const subLocal = localT - step * 0.5;
+    const positions = [90, 260, 440, 560, 360, 140, 490, 290, 290];
+    const fromX = positions[clamp(step, 0, 7)];
+    const toX = positions[clamp(step + 1, 0, 8)];
+    const x = fromX + (toX - fromX) * easeOutCubic(clamp(subLocal / 0.26, 0, 1));
+    document.getElementById('s6-subject').style.left = x + 'px';
+    document.getElementById('s6-crop916').style.left = (x - 25) + 'px';
+  } else if (sceneIdx === 6) {
+    // Scene 7 (24-28s): Facts & 300-3400Hz EQ with crisp 26.0s verification banner flip!
+    popEl(document.getElementById('s7-bad-row'), localT, 0.0, 0.24);
+    popEl(document.getElementById('s7-good-row'), localT, 1.0, 0.24);
+    const badRow = document.getElementById('s7-bad-row');
+    const goodRow = document.getElementById('s7-good-row');
+    const s7Sum = document.getElementById('s7-summary');
+    const s7Scope = document.querySelector('#scene-7 .scope-card');
+    s7Scope.style.background = (localT >= 2.0) ? '#0E3329' : '#141821';
+    if (localT >= 2.0) {
+      badRow.style.opacity = '0.45';
+      goodRow.style.boxShadow = `0 0 0 ${Math.round(3 + 5 * Math.exp(-beatPhase * 6))}px #009E60`;
+      s7Sum.style.background = (localT >= 3.0) ? '#009E60' : '#1856F5';
+      s7Sum.style.color = '#FFFFFF';
+      s7Sum.style.borderColor = '#111318';
+      s7Sum.textContent = (localT >= 3.0) ? '✓ FACTS.md 100% 核实 · 0 未核实数字 · PASS' : '正在核验 .srt / .tsx / render.json / .html / .py ...';
+    } else {
+      badRow.style.opacity = '1';
+      goodRow.style.boxShadow = 'none';
+      s7Sum.style.background = '#E9EFFD';
+      s7Sum.style.color = '#1856F5';
+      s7Sum.style.borderColor = '#1856F5';
+      s7Sum.textContent = '自动扫描 .srt / .tsx / render.json / .html / .py，跳过 CSS 布局数值';
+    }
+    const eq = document.getElementById('s7-eq').children;
+    for (let i = 0; i < eq.length; i++) {
+      const inBand = i >= 5 && i <= 22;
+      const base = inBand ? 42 : 12;
+      const waveH = base + Math.abs(Math.sin(t * 15 + i * 0.72)) * (inBand ? 56 : 18);
+      eq[i].style.height = Math.round(waveH) + '%';
+      eq[i].style.background = inBand ? ((Math.floor(localT / 0.5) % 2 === 0) ? '#35D492' : '#7BB0FF') : '#475569';
+    }
+  } else if (sceneIdx === 7) {
+    // Scene 8 (28-32s): ALL 3 cards present immediately at 28.0s (ZERO 2/3 empty screen!) + kinetic closed-loop sweep!
+    const cards = ['s8-c1', 's8-c2', 's8-c3'];
+    const activeCard = clamp(Math.floor(localT / 1.2), 0, 2);
+    cards.forEach((id, idx) => {
+      const el = document.getElementById(id);
+      popEl(el, localT, idx * 0.12, 0.22);
+      const isAct = idx === activeCard;
+      el.style.outline = isAct ? '5px solid #1856F5' : 'none';
+      if (isAct) {
+        el.style.transform = `scale(${(1.01 + 0.025 * Math.exp(-beatPhase * 6)).toFixed(3)})`;
+      }
+    });
+    // Live v1->v2 counter roll-up inside Card 2 (28.5-30.5s)
+    const v2Roll = Math.round(64 + 30 * easeOutCubic(clamp((localT - 0.5) / 1.8, 0, 1)));
+    document.getElementById('s8-v2-num').textContent = String(v2Roll);
+    document.getElementById('s8-delta').textContent = `DELTA: +${v2Roll - 64} READINESS`;
+    document.getElementById('s8-c2').style.background = (localT >= 2.0) ? '#0D3329' : '#141821';
+    const winner = document.getElementById('s8-winner');
+    winner.style.transform = `scale(${(1 + 0.08 * Math.exp(-beatPhase * 6)).toFixed(3)})`;
+    // Calibrate box emerald lock at 30.5s (localT >= 2.5)
+    const calBox = document.getElementById('s8-cal-box');
+    if (localT >= 2.5) {
+      calBox.style.background = '#E6F7EF';
+      calBox.style.borderColor = '#009E60';
+    } else {
+      calBox.style.background = '#FDF4E1';
+      calBox.style.borderColor = '#D98A00';
+    }
+    // Bottom continuous loop progress bar
+    document.getElementById('s8-loop-bar').style.width = Math.round(12 + 88 * clamp(localT / 3.85, 0, 1)) + '%';
+    const loopPill = document.getElementById('s8-loop-pill');
+    loopPill.style.background = (localT >= 2.5) ? '#009E60' : '#E6F7EF';
+    loopPill.style.color = (localT >= 2.5) ? '#FFFFFF' : '#009E60';
+  } else if (sceneIdx === 8) {
+    // Scene 9 (32-36s): Terminal gate --release cascade + live header progress bar (eliminates 33s dip!)
+    const lineBeats = [0.25, 0.50, 0.75, 1.00, 1.50, 2.00];
+    const lineIds = ['s9-l1', 's9-l2', 's9-l3', 's9-l4', 's9-l5', 's9-l6'];
+    const activeLine = Math.floor(localT / 0.5) % 6;
+    lineIds.forEach((id, idx) => {
+      const el = document.getElementById(id);
+      popEl(el, localT, lineBeats[idx], 0.20);
+      el.style.background = (localT >= lineBeats[idx] && idx === activeLine) ? 'rgba(53,212,146,0.22)' : 'transparent';
+    });
+    const pPct = Math.round(clamp(localT / 2.5, 0, 1) * 100);
+    document.getElementById('s9-prog').style.width = pPct + '%';
+    document.getElementById('s9-pct').textContent = pPct + '%';
+    // Scene 9 Bar-2 (34.5s, localT=2.5): terminal illuminates into release-cleared emerald!
+    const s9Scope = document.querySelector('#scene-9 .scope-card');
+    s9Scope.style.background = (localT >= 2.5) ? '#0C3227' : '#141821';
+    const fin = document.getElementById('s9-final');
+    popEl(fin, localT, 2.5, 0.22);
+    if (localT >= 3.0) {
+      fin.style.background = (Math.floor(localT / 0.5) % 2 === 0) ? '#009E60' : '#1856F5';
+    } else if (localT >= 2.5) {
+      fin.style.background = '#009E60';
+    }
+  } else if (sceneIdx === 9) {
+    // Scene 10 (36-40s): Faster typing + 37.0s emerald terminal lock + alive CTA right up to 39.8s (eliminates 37s dip & dead tail!)
+    const fullCmd = 'claude mcp add video-qa -- npx -y @suan-11/video-qa-mcp';
+    const typedLen = Math.round(fullCmd.length * clamp(localT / 1.0, 0, 1));
+    document.getElementById('s10-cmd-text').textContent = fullCmd.slice(0, typedLen);
+
+    const cursor = document.getElementById('s10-cursor');
+    cursor.style.opacity = Math.floor(localT * 6) % 2 === 0 ? '1' : '0.1';
+
+    // Connected bar pops right at 37.0s (localT = 1.0) + emerald studio flip!
+    const s10Term = document.getElementById('s10-term');
+    s10Term.style.background = (localT >= 1.0) ? '#0C3227' : '#141821';
+    const connBar = document.getElementById('s10-conn-bar');
+    popEl(connBar, localT, 1.0, 0.22);
+    const progP = clamp((localT - 1.0) / 2.85, 0, 1);
+    document.getElementById('s10-prog').style.width = Math.round(progP * 100) + '%';
+
+    // Platform chips light up sequentially on beats 37.5, 38.0, 38.5, 39.0 (localT = 1.5, 2.0, 2.5, 3.0)!
+    const plats = ['s10-p1', 's10-p2', 's10-p3', 's10-p4'];
+    plats.forEach((id, idx) => {
+      const el = document.getElementById(id);
+      const lit = localT >= 1.5 + idx * 0.5;
+      el.style.background = lit ? '#1856F5' : '#FFFFFF';
+      el.style.color = lit ? '#FFFFFF' : '#111318';
+      el.style.transform = lit && localT < 1.8 + idx * 0.5 ? 'scale(1.12)' : 'scale(1.0)';
+    });
+
+    const heroPill = document.getElementById('s10-hero-pill');
+    heroPill.style.background = (localT >= 3.0) ? '#1856F5' : '#009E60';
+    heroPill.style.transform = `scale(${(1 + 0.05 * Math.exp(-beatPhase * 7)).toFixed(3)})`;
+
+    const eq = document.getElementById('s10-eq').children;
+    for (let i = 0; i < eq.length; i++) {
+      const beatKick = Math.exp(-beatPhase * 5);
+      const h = 25 + 72 * beatKick * (0.55 + 0.45 * Math.abs(Math.sin(t * 9 + i)));
+      eq[i].style.height = Math.round(h) + '%';
+    }
+    const badge = document.getElementById('s10-badge');
+    badge.style.transform = `scale(${(1 + 0.06 * Math.exp(-beatPhase * 8)).toFixed(3)})`;
+  }
+};
+</script>
+</body>
+</html>

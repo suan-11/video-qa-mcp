@@ -428,13 +428,16 @@ export async function run() {
     assert.ok(byId(10).result.messages[0].content.text.includes('include_images: true'));
 
     const statusContent = byId(11).result.content;
-    assert.equal(statusContent.length, 3, 'status with include_images=true must return text + 2 JPEG image blocks');
+    assert.equal(statusContent.length, 4, 'status with include_images=true must return text + 3 JPEG image blocks');
     assert.equal(statusContent[1].type, 'image');
     assert.equal(statusContent[1].mimeType, 'image/jpeg');
     assert.ok(statusContent[1].data.startsWith('/9j/'), 'opening_0_3s image must be valid base64 JPEG');
     assert.equal(statusContent[2].type, 'image');
     assert.equal(statusContent[2].mimeType, 'image/jpeg');
     assert.ok(statusContent[2].data.startsWith('/9j/'), 'contact_sheet image must be valid base64 JPEG');
+    assert.equal(statusContent[3].type, 'image');
+    assert.equal(statusContent[3].mimeType, 'image/jpeg');
+    assert.ok(statusContent[3].data.startsWith('/9j/'), 'feed_0_3s image must be valid base64 JPEG');
 
     const qaRes = JSON.parse(byId(3).result.content[0].text);
     assert.equal(qaRes.ok, false);
@@ -484,6 +487,7 @@ export async function run() {
     const prepRes = JSON.parse(byId(6).result.content[0].text);
     assert.equal(prepRes.status, 'awaiting_blind_review');
     assert.ok(existsSync(prepRes.artifacts.opening_0_3s.path));
+    assert.ok(existsSync(prepRes.artifacts.feed_0_3s.path));
     assert.ok(existsSync(prepRes.artifacts.contact_sheet.path));
 
     const verifyRes = JSON.parse(byId(7).result.content[0].text);

@@ -87,11 +87,12 @@ export function getPromptResult(name, args = {}) {
     `Execute a strict TWO-STAGE isolated blind review for "${videoPath}":`,
     `Stage 1 (Anonymous Inspection):`,
     `- Call \`review_blind\` with \`{ action: "prepare", video_path: "${videoPath}", audience: "${audience}", mode: "pack" }\` (keep \`include_images: false\` in your creator context).`,
+    `- Spawn a FRESH, isolated \`video-feed-scroller\` subagent with ONLY \`feed_0_3s.jpg\` (360px phone-feed opening strip; NO \`contact_sheet.jpg\`, NO script, NO \`FACTS.md\`). Wait for its binary \`feed_verdict\`: \`{ decision: "stay"|"swipe", swipe_at_sec: number|null, reason: string, readable_text: string[] }\` (a \`"swipe"\` forces verify status to \`"revise"\`).`,
     `- Spawn a FRESH, isolated subagent (or \`video-blind-reviewer\`). Give it ONLY \`requestId\`, \`work_dir\`, and the anonymous \`opening_0_3s.jpg\` / \`contact_sheet.jpg\` paths (or instruct it to call \`review_blind({ action: "status", requestId, work_dir, include_images: true })\`). Do NOT share scripts, briefs, \`FACTS.md\`, or source code.`,
     `- Wait for its \`blind_report\`: \`{ impression, hook_clarity, observations: [{ second, observation }], scorecard?: { hook_score, drop_off_sec, takeaway, share_target, comment_trigger } }\` (or \`panel_reports\` for multi-persona panels; use \`compare_prepare\`/\`compare_verify\` for A/B blind judging).`,
     `Stage 2 (Unblind & Seal):`,
-    `- Compare \`blind_report\` against the brief/script (${args.script_path || 'project brief'}) and facts (${args.facts_path || 'FACTS.md'}).`,
-    `- Call \`review_blind\` with \`action: "verify"\`, \`requestId\`, \`blind_report\`, and all 4 narrative \`checks\` (\`question\`, \`causality\`, \`mapping\`, \`conclusion\`, each with \`status: "pass"|"revise"|"pending"\` and \`evidence\`).`,
+    `- Compare \`blind_report\` and \`feed_verdict\` against the brief/script (${args.script_path || 'project brief'}) and facts (${args.facts_path || 'FACTS.md'}).`,
+    `- Call \`review_blind\` with \`action: "verify"\`, \`requestId\`, \`blind_report\`, \`feed_verdict\`, and all 4 narrative \`checks\` (\`question\`, \`causality\`, \`mapping\`, \`conclusion\`, each with \`status: "pass"|"revise"|"pending"\` and \`evidence\`).`,
   ];
   return {
     description: prompt.description,

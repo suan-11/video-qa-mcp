@@ -21,7 +21,7 @@ class ReleasePackTest(unittest.TestCase):
         # Only run a private copy.
         self.script = self.root / "build_release_pack.py"
         shutil.copyfile(Path(__file__).with_name(self.script.name), self.script)
-        (self.root / "video-qa-mcp-v0.5.0-promo.mp4").write_bytes(b"new video")
+        (self.root / "video-qa-mcp-v0.6.0-promo.mp4").write_bytes(b"new video")
         (self.root / "captions.srt").write_bytes(b"new captions")
         self.release = self.root / "release"
         self.release.mkdir()

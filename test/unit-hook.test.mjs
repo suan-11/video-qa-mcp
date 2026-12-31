@@ -1,6 +1,7 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { analyzeHookBuffers, computeCoarseMotionStats, HOOK_H, HOOK_W } from '../src/lib/hook-probe.mjs';
+import { fileURLToPath } from 'node:url';
+import { analyzeHookBuffers, computeCoarseMotionStats, HOOK_H, HOOK_W, runHookProbeAsync } from '../src/lib/hook-probe.mjs';
 
 const FPS = 30;
 const FRAME_BYTES = HOOK_W * HOOK_H * 3;
@@ -102,4 +103,35 @@ export async function run() {
     freezeIntervals: [],
   });
   assert.ok(!fadeRes.findings.some((f) => f.code === 'hook.black_flash'), 'Short 0-0.3s fade-in should not trigger hook.black_flash');
+
+  // 5. Opening legibility findings (small text + text overload) deduct hookScore and emit reflex codes
+  const crowdedRes = analyzeHookBuffers(punchyBuf, {
+    fps: FPS,
+    coarseStats: { p75: 5.0 },
+    hasAudio: true,
+    audioSamples: loudAudio,
+    legibility: {
+      sampledFrames: 9,
+      raster: '960x540',
+      minTextPct: 2.5,
+      maxTextLines: 14,
+      maxTextLinesAt: 1.0,
+      smallTextLines: 11,
+      smallTextAt: 0.667,
+      minLineHeightPct: 1.3,
+      smallLineBoxes: [{ x: 0.1, y: 0.1, w: 0.2, h: 0.013, heightPct: 1.3 }],
+      perFrame: [],
+    },
+  });
+  assert.ok(crowdedRes.findings.some((f) => f.code === 'hook.small_text'), 'Expected hook.small_text');
+  assert.ok(crowdedRes.findings.some((f) => f.code === 'hook.text_overload'), 'Expected hook.text_overload');
+  assert.ok(crowdedRes.metrics.hookScore <= 80, `Expected legibility deductions, got ${crowdedRes.metrics.hookScore}`);
+
+  // 6. Real human-feedback regression fixture (v0.5.0 promo 0-3s): must catch tiny/overloaded opening text
+  const promoFixture = fileURLToPath(new URL('./fixtures/promo-v050-opening.mp4', import.meta.url));
+  const fixtureRes = await runHookProbeAsync(promoFixture);
+  assert.equal(fixtureRes.status, 'OK');
+  assert.ok(fixtureRes.findings.some((f) => f.code === 'hook.small_text'), 'v0.5.0 promo opening must trigger hook.small_text');
+  assert.ok(fixtureRes.findings.some((f) => f.code === 'hook.text_overload'), 'v0.5.0 promo opening must trigger hook.text_overload');
+  assert.ok(fixtureRes.metrics.legibility && fixtureRes.metrics.legibility.smallTextLines >= 4);
 }

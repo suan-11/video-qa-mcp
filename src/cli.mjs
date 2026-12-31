@@ -13,6 +13,7 @@ const VIDEO = ['expect-size', 'expect-fps', 'expect-duration', 'expect-audio', '
   'platform', 'external-report', 'render-json', 'reframe', 'loop'];
 const RHYTHM = ['cuts', 'timeline', 'music', 'beats', 'events', 'bpm', 'tol'];
 const CAPTIONS = ['granularity', 'fps'];
+const HOOK = ['max-payoff', 'min-text-pct', 'max-text-lines'];
 const ATTENTION = ['max-valley', 'max-dead-tail'];
 const WAIVER_FIELDS = ['judge', 'guard', 'reason', 'rule', 'target'];
 
@@ -23,7 +24,7 @@ function command(maxArgs, ...options) {
 const COMMANDS = {
   check: command(1, ...QA, ...VIDEO),
   beats: command(1, 'output', 'fps', 'beats-per-bar', 'phrase-bars', 'bpm'),
-  hook: command(1, ...QA, 'max-payoff', 'calibration'),
+  hook: command(1, ...QA, ...HOOK, 'calibration'),
   attention: command(1, ...QA, ...ATTENTION, 'calibration'),
   cover: command(1, ...QA, 'video', 'title'),
   reframe: command(1, 'strict'),
@@ -33,11 +34,11 @@ const COMMANDS = {
   facts: command(Infinity, ...QA),
   captions: command(2, ...QA, ...CAPTIONS),
   score: command(1, 'strict', 'events', 'profile'),
-  gate: command(1, ...QA, ...VIDEO, ...RHYTHM, ...CAPTIONS, ...ATTENTION, 'max-payoff', 'calibration',
+  gate: command(1, ...QA, ...VIDEO, ...RHYTHM, ...CAPTIONS, ...ATTENTION, ...HOOK, 'calibration',
     'release', 'profile', 'no-hook', 'no-attention', 'rhythm', 'cover', 'title', 'captions', 'facts', 'targets'),
   'blind prepare': command(2, 'work-dir', 'audience', 'personas', 'proxy'),
   'blind compare-prepare': command(3, 'work-dir', 'audience', 'proxy'),
-  'blind verify': command(2, 'work-dir', 'blind-report', 'checks', 'script', 'facts', 'strict'),
+  'blind verify': command(2, 'work-dir', 'blind-report', 'feed-verdict', 'checks', 'script', 'facts', 'strict'),
   'blind compare-verify': command(2, 'work-dir', 'comparison-report'),
   'blind status': command(2, 'work-dir', 'strict'),
   waivers: command(1, 'add', ...WAIVER_FIELDS),
@@ -76,7 +77,7 @@ function validateCommand(cmd, { positionals, values, tokens }) {
   if (cmd === 'gate') {
     if (!values.captions) reject(CAPTIONS, 'requires --captions');
     if (!values.cover) reject(['title'], 'requires --cover');
-    if (values['no-hook']) reject(['max-payoff'], 'cannot be used with --no-hook');
+    if (values['no-hook']) reject(HOOK, 'cannot be used with --no-hook');
     if (values['no-attention']) reject(ATTENTION, 'cannot be used with --no-attention');
     if (values['no-hook'] && values['no-attention']) reject(['calibration'], 'requires hook or attention');
     if (values.profile === 'default') reject(['release'], 'conflicts with --profile default');
@@ -131,8 +132,8 @@ Usage:
     [--external-report <check.json>] [--render-json <render.json>] [--reframe] [--loop] [--waivers <path>] [--strict] [--json]
   video-qa-mcp beats <audio|video>      Export pre-render beat map (BPM, bars, phrases, drop, frames)
     [-o beats.json] [--fps 60] [--beats-per-bar 4] [--phrase-bars 8] [--bpm 120] [--json]
-  video-qa-mcp hook <video.mp4>         Check opening 0-3s hook (payoff, text card, black/freeze, dim/silent open)
-    [--max-payoff 1.0] [--calibration <path>] [--waivers <path>] [--strict] [--json]
+  video-qa-mcp hook <video.mp4>         Check opening 0-3s hook (payoff, text card, mobile legibility, black/freeze, dim/silent open)
+    [--max-payoff 1.0] [--min-text-pct 2.5] [--max-text-lines 10] [--calibration <path>] [--waivers <path>] [--strict] [--json]
   video-qa-mcp attention <video.mp4>    Predict per-second attention curve, valleys, dead tail, audio dynamics/SFX & color
     [--max-valley 2.0] [--max-dead-tail 1.5] [--calibration <path>] [--waivers <path>] [--strict] [--json]
   video-qa-mcp cover <cover.png|jpg>    Audit 240px feed cover readability, 4:3 crop safety, title & 0-3s video match
@@ -158,7 +159,7 @@ Usage:
     [--events cuts|accents|both] [--cover <img.png>] [--title "..."] [--captions <path>] [--facts <FACTS.md>] [--targets <a,b>]
     [--platform <preset>] [--external-report <check.json>] [--render-json <render.json>] [--reframe] [--waivers <path>] [--strict] [--json]
   video-qa-mcp blind prepare <video>    Prepare anonymous blind review pack [--audience "..."] [--personas "a,b"] [--proxy] [--work-dir <dir>] [--json]
-  video-qa-mcp blind verify <requestId> Verify blind review & narrative checks --blind-report <json|@file> --checks <json|@file> [--strict] [--work-dir <dir>]
+  video-qa-mcp blind verify <requestId> Verify blind review & narrative checks --blind-report <json|@file> [--feed-verdict <json|@file>] --checks <json|@file> [--strict] [--work-dir <dir>]
   video-qa-mcp blind compare-prepare <v1> <v2>
                                         Prepare anonymized A/B blind comparison pack [--audience "..."] [--proxy] [--work-dir <dir>]
   video-qa-mcp blind compare-verify <requestId> --comparison-report <json|@file>
@@ -261,6 +262,8 @@ export async function runCli(argv) {
       const res = await dispatchToolCall('qa_hook', {
         video_path: video,
         ...(values['max-payoff'] !== undefined ? { max_payoff_sec: Number(values['max-payoff']) } : {}),
+        ...(values['min-text-pct'] !== undefined ? { min_text_pct: Number(values['min-text-pct']) } : {}),
+        ...(values['max-text-lines'] !== undefined ? { max_text_lines: Number(values['max-text-lines']) } : {}),
         ...(values.calibration !== undefined ? { calibration_path: path.resolve(String(values.calibration)) } : {}),
         ...(values.waivers !== undefined ? { waivers_path: path.resolve(String(values.waivers)) } : {}),
         strict,
@@ -269,7 +272,8 @@ export async function runCli(argv) {
       else {
         const m = res.metrics;
         const verdict = probeVerdict(res);
-        console.log(`${verdict} hook ${path.basename(video)} (score=${m?.hookScore ?? '?'}/100, payoff=${m?.firstPayoffSec ?? 'none'}s, textCard=${m?.textCardTotalSec ?? 0}s)`);
+        const leg = m?.legibility ? `, smallText=${m.legibility.smallTextLines}, lines=${m.legibility.maxTextLines}` : '';
+        console.log(`${verdict} hook ${path.basename(video)} (score=${m?.hookScore ?? '?'}/100, payoff=${m?.firstPayoffSec ?? 'none'}s, textCard=${m?.textCardTotalSec ?? 0}s${leg})`);
         for (const f of res.findings) console.log(`  [${f.tier}:${f.code}${f.waived ? ':waived' : ''}] ${f.message}`);
       }
       return res.ok ? 0 : 1;
@@ -494,6 +498,8 @@ export async function runCli(argv) {
         gates.hook = await dispatchToolCall('qa_hook', {
           video_path: video,
           ...(values['max-payoff'] !== undefined ? { max_payoff_sec: Number(values['max-payoff']) } : {}),
+          ...(values['min-text-pct'] !== undefined ? { min_text_pct: Number(values['min-text-pct']) } : {}),
+          ...(values['max-text-lines'] !== undefined ? { max_text_lines: Number(values['max-text-lines']) } : {}),
           ...calOpt,
           ...waiversOpt,
           strict: gateStrict,
@@ -641,6 +647,7 @@ export async function runCli(argv) {
           action: 'verify',
           requestId: target,
           blind_report: readJsonOption(values['blind-report']),
+          ...(values['feed-verdict'] !== undefined ? { feed_verdict: readJsonOption(values['feed-verdict']) } : {}),
           checks: readJsonOption(values.checks),
           ...(values['work-dir'] !== undefined ? { work_dir: values['work-dir'] } : {}),
           ...(values.script !== undefined ? { script_or_brief_path: values.script } : {}),

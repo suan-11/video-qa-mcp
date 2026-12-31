@@ -17,6 +17,15 @@ Return strict JSON matching `blind_report`:
   "hook_clarity": "Whether the 0-3s opening immediately communicates a clear hook or feels slow/confusing.",
   "observations": [
     { "second": 0.5, "observation": "Concrete visual observation at this timestamp" }
-  ]
+  ],
+  "scorecard": {
+    "hook_score": 7.5,
+    "drop_off_sec": null,
+    "takeaway": "One-sentence viewer takeaway",
+    "share_target": "Who would share this",
+    "comment_trigger": "What would prompt a comment"
+  }
 }
 ```
+
+> Note: Pair this full-video blind review with a separate `video-feed-scroller` reviewer that inspects ONLY `feed_0_3s.jpg` (360px mobile-feed size) to produce `feed_verdict`.

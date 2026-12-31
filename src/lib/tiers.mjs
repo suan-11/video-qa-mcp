@@ -53,6 +53,8 @@ export const FINDING_CODES = {
   'hook.black_flash': { tier: 'reflex', summary: 'Black frame or blank gap occurs inside the opening 0-3s hook' },
   'hook.freeze': { tier: 'reflex', summary: 'Frozen frame hold >= 0.8s occurs inside the opening 0-3s hook' },
   'hook.silent_open': { tier: 'reflex', summary: 'Opening 0-0.3s audio is silent despite audio track being present' },
+  'hook.small_text': { tier: 'reflex', summary: 'Opening 0-3s contains multiple text lines too small to read in mobile feeds' },
+  'hook.text_overload': { tier: 'reflex', summary: 'Opening 0-3s stacks too many text lines on screen (dense slide/UI layout)' },
   'audio.loudness_too_quiet': { tier: 'reflex', summary: 'Integrated loudness is > 2.5 LU quieter than platform target' },
   'attention.valley': { tier: 'reflex', summary: 'Continuous > 2.0s span without visual or audio stimulus (high swipe-away risk)' },
   'ending.dead_tail': { tier: 'reflex', summary: 'Static ending tail exceeds 1.5s without animation or loop seam' },

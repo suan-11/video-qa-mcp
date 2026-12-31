@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0
+
+### Added
+- **Opening mobile legibility & text-overload probe (`src/lib/opening-legibility.mjs` inside `qa_hook` / `hook`)**: Samples 0–3s at 3fps (`960x540` landscape / `540x960` portrait), detects persistent text lines with zero dependencies, and flags `hook.small_text` (`reflex`, `>= 4` lines `< 2.5%` frame height) and `hook.text_overload` (`reflex`, `>= 10` simultaneous text lines) with `metrics.legibility` (`smallLineBoxes`, `minLineHeightPct`, `maxTextLines`, `smallTextLines`) and `--min-text-pct` / `--max-text-lines` overrides.
+- **Impatient phone-feed scroller blind persona (`video-feed-scroller`, `feed_0_3s.jpg`, `feed_verdict`)**: `review_blind` (`pack` mode) now generates a 360px-wide 0–3s phone-feed strip (`feed_0_3s.jpg`, also returned when `include_images: true`) and accepts `feed_verdict: { decision: "stay"|"swipe", swipe_at_sec, reason, readable_text }` via MCP `review_blind(action="verify")` and CLI `blind verify --feed-verdict`.
+- **Human-feedback calibration sample & regression fixture**: Added `promo/feedback/2026-12-31-opening-swipe.json` and `test/fixtures/promo-v050-opening.mp4` regression coverage in `unit-hook.test.mjs`.
+
+### Changed
+- **Behavior change in `review_blind(action="verify")`**: When `feed_verdict.decision === "swipe"`, the sealed review status is forced to `"revise"` even if all four narrative checks pass.
+
 ## 0.5.0
 
 ### Added

@@ -57,6 +57,9 @@ export async function run() {
     assert.match(String(attempts.find((r) => r.status === 'rejected')?.reason), /already exists/);
     assert.ok(success);
     const dir = success.value.jobDir;
+    assert.ok(success.value.artifacts?.feed_0_3s?.path, 'pack mode must generate feed_0_3s.jpg');
+    assert.equal(success.value.artifacts.feed_0_3s.width_px, 360);
+    assert.match(success.value.blind_instructions, /video-feed-scroller/);
     await checkStatus(input.requestId, 'awaiting_blind_review', 1);
     await assert.rejects(prepareCompareBlindReview(compare), /already exists/);
     const verification = { ...input, blind_report: report, checks };
@@ -198,6 +201,43 @@ export async function run() {
     assert.equal(strict.status, 1, strict.stderr);
     assert.equal((await query(requestId)).status, 'pending');
     await checkStatus(requestId, 'pending', 1);
+
+    // feed_verdict: "swipe" forces overall status to "revise" even when all 4 narrative checks pass
+    const swipePrep = await prepareBlindReview({ video_path: video, work_dir: tmp, requestId: 'feed-swipe' });
+    assert.ok(swipePrep.artifacts?.feed_0_3s?.path);
+    await assert.rejects(
+      verifyBlindReview({
+        requestId: 'feed-swipe',
+        work_dir: tmp,
+        blind_report: report,
+        feed_verdict: { decision: 'swipe', swipe_at_sec: null, reason: 'Missing timestamp' },
+        checks,
+      }),
+      /swipe_at_sec is required/,
+    );
+    const swiped = await verifyBlindReview({
+      requestId: 'feed-swipe',
+      work_dir: tmp,
+      blind_report: report,
+      feed_verdict: { decision: 'swipe', swipe_at_sec: 0.5, reason: 'Looks like a dense slide at 360px.', readable_text: ['Big Headline'] },
+      checks,
+    });
+    assert.equal(swiped.status, 'revise');
+    assert.ok('feed_verdict' in swiped && swiped.feed_verdict?.decision === 'swipe');
+    assert.equal((await query('feed-swipe')).status, 'revise');
+    await checkStatus('feed-swipe', 'revise', 1);
+
+    // feed_verdict: "stay" preserves pass status
+    await prepareBlindReview({ video_path: video, work_dir: tmp, requestId: 'feed-stay' });
+    const stayed = await verifyBlindReview({
+      requestId: 'feed-stay',
+      work_dir: tmp,
+      blind_report: report,
+      feed_verdict: { decision: 'stay', swipe_at_sec: null, reason: 'Immediate clear focal hook.', readable_text: ['Main Hook'] },
+      checks,
+    });
+    assert.equal(stayed.status, 'pass');
+    assert.equal((await query('feed-stay')).status, 'pass');
   } finally {
     if (oldHarness === undefined) delete process.env.VIDEO_QA_HARNESS_DIR;
     else process.env.VIDEO_QA_HARNESS_DIR = oldHarness;

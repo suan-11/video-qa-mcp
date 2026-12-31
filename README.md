@@ -10,7 +10,7 @@ AI coding agents can now generate videos with Remotion, HyperFrames, or Manim, b
 - **Dead PPT holds** (`density.static_span` > 3.5s, `density.sparse_windows` > 25%)
 - **Mid-video black flashes & silent audio** (`black.mid_film`, `audio.silent`)
 - **Uniform drift without visual punctuation** (`motion.uniform_drift`) or **1/3 screen clutter** (`motion.crowded_area`)
-- **Weak opening 0–3s hooks & mid-video drop-offs** (`hook.late_payoff`, `hook.text_card`, `hook.black_flash`, `hook.freeze`, `hook.silent_open`, `attention.valley`, `ending.dead_tail`)
+- **Weak opening 0–3s hooks & mid-video drop-offs** (`hook.late_payoff`, `hook.text_card`, `hook.small_text`, `hook.text_overload`, `hook.black_flash`, `hook.freeze`, `hook.silent_open`, `attention.valley`, `ending.dead_tail`)
 - **Weak thumbnails & 4:3 / 9:16 crop cutoffs** (`cover.low_contrast`, `cover.small_subject`, `cover.crop_cutoff`, `cover.hook_mismatch`, `reframe.subject_cropped`)
 - **Off-beat cuts, visual accents & missed musical drops** (pre-render `beats.json` export via `beat_map`, plus `rhythm.off_beat`, `rhythm.accent_off_beat`, `rhythm.drop_miss`, `rhythm.downbeat_ratio`)
 - **Hallucinated numbers in subtitles/scripts** (`facts.unverified_number` vs `FACTS.md`)
@@ -120,7 +120,7 @@ When present, sample `concentration`, `focusShare` and both `hotspot` coordinate
 | Tool | Purpose | Key Output |
 |---|---|---|
 | `beat_map` | Export pre-render beat map (`video-qa.beats/1`) from BGM audio/video: BPM, downbeats, bars, 8-bar phrases, musical drop, and exact frame numbers | `{ ok, bpm, period, phase, beats, bars, phrases, drop, warnings }` |
-| `qa_hook` | Opening 0–3s hook audit: late payoff, dark centered text/title card, black flash, freeze, dim/silent opening, and 0–100 `hookScore` (auto-reads `.video-qa/calibration.json`) | `{ ok, metrics: { firstPayoffSec, textCardTotalSec, hookScore, ... }, tiers, findings }` |
+| `qa_hook` | Opening 0–3s hook audit: late payoff, dark centered text/title card, mobile small-text & text-overload legibility (`hook.small_text`, `hook.text_overload`), black flash, freeze, dim/silent opening, and 0–100 `hookScore` (auto-reads `.video-qa/calibration.json`) | `{ ok, metrics: { firstPayoffSec, textCardTotalSec, legibility, hookScore, ... }, tiers, findings }` |
 | `qa_attention` | Per-second attention/retention prediction, top 3 drop-off risks, >2s stimulus valleys, >1.5s dead tail, audio dynamics & SFX coverage, and whole-video RGB brightness/color | `{ ok, attentionScore, deadTailSec, valleys, dropOffRisks, audioDynamics, sfxCoverage, color, curve, findings }` |
 | `qa_cover` | Thumbnail audit at 240px feed size: contrast, subject fill, 16:9→4:3 crop safety, title length, and optional 0–3s video hook consistency | `{ ok, metrics: { coverScore, contrastP90, subjectFillRatio, crop4x3LossRatio, hookMatch }, findings }` |
 | `qa_compare` | Deterministic A/B version comparison (`v1` vs `v2`) across readiness, hook, attention, findings diff, and per-second deltas | `{ verdict, v1, v2, deltas, fixedFindings, newFindings, perSecondAttentionDelta }` |
@@ -130,18 +130,18 @@ When present, sample `concentration`, `focusShare` and both `hotspot` coordinate
 | `qa_rhythm` | Multi-band autocorrelation beat grid (or `beats_path` / `music_path`) + hard-cut & visual-accent alignment + musical drop hit + bar downbeat ratio | `{ ok, status, bpm, medianOffsetMs, onBeatRatio, worstCuts, accents, dropHit, downbeat }` |
 | `qa_captions` | Subtitle timing, overlap, EOF, weighted CPS, and 300–3400Hz speech-band voiceover alignment | `{ ok, cue_count, max_weighted_cps, silent_cues, unsubtitled_spans, findings }` |
 | `qa_facts` | Strips SRT/VTT cue numbers & timestamps, extracts JSX/TSX visible text & copy keys (ignoring layout/CSS props), and verifies numeric claims against `FACTS.md` | `{ ok, verified_count, unverified_count, unverified, scanned_code_files, unchecked_files }` |
-| `review_blind` | Single or A/B (`compare_prepare`/`compare_verify`) isolated blind review with `opening_0_3s.jpg`, `contact_sheet.jpg`, `audio_profile.jpg`, optional `proxy_lowres.mp4`, viral `scorecard`, and multi-persona panel | `{ requestId, status, artifacts, scorecard, panelSummary, winner, blind_instructions }` |
+| `review_blind` | Single or A/B (`compare_prepare`/`compare_verify`) isolated blind review with `opening_0_3s.jpg`, 360px phone-feed `feed_0_3s.jpg` (`feed_verdict` stay/swipe gate), `contact_sheet.jpg`, `audio_profile.jpg`, optional `proxy_lowres.mp4`, viral `scorecard`, and multi-persona panel | `{ requestId, status, artifacts, scorecard, feed_verdict, panelSummary, winner, blind_instructions }` |
 
 ## Agent Skill & MCP Prompts
 
 - **Install Agent Skill**: `npx skills add suan-11/video-qa-mcp` (or print bundled `SKILL.md` with `npx @suan-11/video-qa-mcp skill`).
 - **Built-in MCP Prompts** (`prompts/list`): `video-qa-gate` (deterministic QA + remediation SOP) and `blind-review-sop` (isolated subagent blind review).
-- **Plugin Bundle**: Repository includes `plugin.json`, `mcp_config.json`, `skills/video-qa/SKILL.md`, and `agents/video-blind-reviewer.md`.
+- **Plugin Bundle**: Repository includes `plugin.json`, `mcp_config.json`, `skills/video-qa/SKILL.md`, `agents/video-blind-reviewer.md`, and `agents/video-feed-scroller.md`.
 
 ## Three-Tier Verdict Model & Waivers
 
 - **`floor`** (never waivable): `decode.corrupt`, `media.no_video`, `spec.*` mismatches, `waiver.invalid`, `captions.invalid_timing`
-- **`reflex`** (warns by default, fails under `--strict`, waivable in `.video-qa/waivers.json` with `judge + guard + reason >= 12 chars`): `black.mid_film`, `freeze.long_hold`, `audio.silent`, `density.static_span`, `density.sparse_windows`, `motion.crowded_area`, `motion.uniform_drift`, `layout.safe_zone_intrusion`, `rhythm.off_beat`, `rhythm.accent_off_beat`, `rhythm.drop_miss`, `hook.late_payoff`, `hook.text_card`, `hook.black_flash`, `hook.freeze`, `hook.silent_open`, `facts.unverified_number`, `captions.past_eof`, `captions.overlap`, `captions.silent_cue`, `captions.unsubtitled_speech`
+- **`reflex`** (warns by default, fails under `--strict`, waivable in `.video-qa/waivers.json` with `judge + guard + reason >= 12 chars`): `black.mid_film`, `freeze.long_hold`, `audio.silent`, `density.static_span`, `density.sparse_windows`, `motion.crowded_area`, `motion.uniform_drift`, `layout.safe_zone_intrusion`, `rhythm.off_beat`, `rhythm.accent_off_beat`, `rhythm.drop_miss`, `hook.late_payoff`, `hook.text_card`, `hook.small_text`, `hook.text_overload`, `hook.black_flash`, `hook.freeze`, `hook.silent_open`, `facts.unverified_number`, `captions.past_eof`, `captions.overlap`, `captions.silent_cue`, `captions.unsubtitled_speech`
 - **`finish`** (telemetry only): `black.fade_in`, `black.fade_out`, `audio.loudness_offset`, `audio.lra_wide`, `motion.crowded_blocks`, `loop.seam_gap`, `captions.cps_too_high`, `rhythm.downbeat_ratio`, `hook.dim_open`, `waiver.house_style`
 
 An explicit `--waivers` file must exist. Waiver targets match the exact file. In `.video-qa/waivers.json`, resolve `target` from the project root. In other directories, resolve it from the waiver file's directory. A waiver for `subs/cut.srt` leaves `archive/subs/cut.srt` unchanged.

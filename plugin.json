@@ -1,7 +1,7 @@
 {
   "name": "video-qa-mcp",
   "displayName": "Video QA MCP",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Cross-engine video QA, beat alignment, fact-table verification, and two-stage isolated blind review for Remotion, HyperFrames, raea, Manim, Motion Canvas, and AI video agents.",
   "author": "suan-11",
   "homepage": "https://github.com/suan-11/video-qa-mcp",

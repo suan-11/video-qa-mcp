@@ -44,6 +44,7 @@ Never leave `expect_size`, `expect_fps`, or `expect_audio` as `NOT_CHECKED` when
 | `hook.text_card` | `reflex` | Replace dark centered text/Logo cards in `0–3s` with live product footage or animated visuals overlaid with concise copy. |
 | `hook.black_flash`, `hook.freeze` | `reflex` | Remove unintended black gaps (> 0.5s opening fade) and >= 0.8s frozen holds inside `0–3s`. |
 | `hook.silent_open` | `reflex` | Start an audio transient, voiceover, or BGM hit within the first `0.3s`. |
+| `hook.small_text`, `hook.text_overload` | `reflex` | Remove dense UI/slide labels in `0–3s`; keep opening copy concise (`< 10` lines) and legible in a 360px mobile feed (`>= 2.5%` frame height, ideally `>= 4%`). |
 | `attention.valley` | `reflex` | Add a visual/audio micro-hook (callout, cut, sound accent) so no span exceeds `2.0s` without fresh stimulus. |
 | `ending.dead_tail` | `reflex` | Keep static CTA tails `<= 1.5s`, animate the CTA, or loop seamlessly back to frame 0. |
 | `audio.loudness_too_quiet` | `reflex` | Master loudness closer to `-14 LUFS` (within 2.5 LU) for UGC platforms (`bilibili`/`douyin`/`tiktok`/`shorts`). |
@@ -61,6 +62,8 @@ Never leave `expect_size`, `expect_fps`, or `expect_audio` as `NOT_CHECKED` when
 
 **Never** generate `blind_report` in the same creator context that wrote the script or code.
 
-1. **Prepare**: Call `review_blind({ action: "prepare", video_path, audience, personas, include_proxy, mode: "pack" })` with `include_images: false` (generates `opening_0_3s.jpg`, `contact_sheet.jpg`, `audio_profile.jpg`, and optional `proxy_lowres.mp4`). For A/B draft judging, use `action: "compare_prepare"` + `"compare_verify"`.
-2. **Delegate Stage 1**: Spawn a fresh, isolated subagent (or multi-persona panel) with ONLY `requestId`, `work_dir`, and the anonymous artifact paths. Do **not** pass scripts, briefs, `FACTS.md`, or source files.
-3. **Unblind & Seal (Stage 2)**: Once the subagent returns `blind_report` (with optional viral `scorecard: { hook_score, drop_off_sec, takeaway, share_target, comment_trigger }` or `panel_reports`), compare against the brief/`FACTS.md` and call `review_blind({ action: "verify", requestId, work_dir, blind_report, panel_reports, script_or_brief_path, facts_path, checks })`.
+1. **Prepare**: Call `review_blind({ action: "prepare", video_path, audience, personas, include_proxy, mode: "pack" })` with `include_images: false` (generates `opening_0_3s.jpg`, `feed_0_3s.jpg` at 360px phone-feed width, `contact_sheet.jpg`, `audio_profile.jpg`, and optional `proxy_lowres.mp4`). For A/B draft judging, use `action: "compare_prepare"` + `"compare_verify"`.
+2. **Delegate Stage 1**:
+   - Spawn an isolated `video-feed-scroller` subagent with ONLY `feed_0_3s.jpg` (NO `contact_sheet.jpg`, script, or `FACTS.md`) to return a binary `feed_verdict: { decision: "stay"|"swipe", swipe_at_sec, reason, readable_text }`. A `"swipe"` decision forces verify status to `"revise"`.
+   - Spawn a fresh, isolated subagent (or multi-persona panel) with ONLY `requestId`, `work_dir`, and the anonymous artifact paths. Do **not** pass scripts, briefs, `FACTS.md`, or source files.
+3. **Unblind & Seal (Stage 2)**: Once the subagents return `blind_report` (with optional viral `scorecard` or `panel_reports`) and `feed_verdict`, compare against the brief/`FACTS.md` and call `review_blind({ action: "verify", requestId, work_dir, blind_report, feed_verdict, panel_reports, script_or_brief_path, facts_path, checks })`.
