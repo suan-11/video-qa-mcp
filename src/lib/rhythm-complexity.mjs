@@ -58,16 +58,21 @@ export function frameRepetition(samples) {
 
 /** 节奏序列循环重复：intensity/info_density/beat_role 序列的自相关峰值（排除 lag0）。 */
 export function sequenceRepetition(blocks) {
-  if (blocks.length < 4) return 0;
+  if (blocks.length < 2) return 0;
   const raw = blocks.map(b => (b.intensity??1) + (b.info_density??1)*0.5);
-  // 去线性趋势：单调递增/递减不算循环重复，只有波动循环才算
   const nn = raw.length;
-  const xm = (nn-1)/2, ym = raw.reduce((a,b)=>a+b,0)/nn;
+  const ym = raw.reduce((a,b)=>a+b,0)/nn;
+  const rawVar = raw.reduce((a,v)=>a+(v-ym)**2,0)/nn;
+  if (rawVar < 1e-12) return 1; // 全程恒定不变 = 100% 重复
+  if (nn < 4) return 0;
+  // 去线性趋势：单调递增/递减不算循环重复，只有波动循环才算
+  const xm = (nn-1)/2;
   let sxy=0,sxx=0; for(let i=0;i<nn;i++){sxy+=(i-xm)*(raw[i]-ym);sxx+=(i-xm)**2;}
   const slope = sxx?sxy/sxx:0;
   const seq = raw.map((v,i)=>v-(ym+slope*(i-xm)));
   const mean = seq.reduce((a,b)=>a+b,0)/seq.length;
-  const varr = seq.reduce((a,b)=>a+(b-mean)**2,0)/seq.length || 1;
+  const varr = seq.reduce((a,b)=>a+(b-mean)**2,0)/seq.length;
+  if (varr < 1e-12) return 0; // 纯线性单调变化不算循环重复
   let best = 0;
   for (let lag = 1; lag <= Math.floor(seq.length/2); lag++) {
     let cov = 0, cnt = 0;

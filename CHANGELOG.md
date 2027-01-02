@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.6.1] - 2027-01-02
+
+### Added
+- **Official MCP Registry metadata**: Added `server.json` (`2025-12-11` schema) and `package.json#mcpName` (`io.github.suan-11/video-qa-mcp`) for npm ownership verification.
+- **Configurable subprocess timeouts & line-ending policy**: Added `DEFAULT_TIMEOUT_MS` (respecting `VIDEO_QA_TIMEOUT_MS`, defaulting to 10 minutes, with explicit opt-out via `timeout: 0` or `Infinity`) across `tryRun` and `tryRunAsync`, plus `.gitattributes` locking LF line endings for source/config/scripts/docs and binary handling for media/archives.
+
+### Security & Hardening
+- **Blind-review write-once sealing & anti-override**: Sealed single and A/B blind reviews (`result.json`, `worker_result.json`, `compare_result.json`) can no longer be overwritten; manual verification cannot bypass or contradict sealed external worker verdicts (`worker_result.json` / `blind.json`).
+- **Strict `feed_verdict` enforcement & isolated multimodal images**: Added `strict` support to `review_blind(action="verify")` (and CLI `blind verify --strict` pass-through) requiring `feed_verdict` whenever `feed_0_3s.jpg` exists; hardened `readBlindArtifactImages` with `realpath` job-directory containment, selective `artifacts` filtering, and A/B compare image support; stripped metadata (`-map_metadata -1`) from blind proxy/image artifacts.
+- **Subprocess & Windows hygiene**: Added `/[\r\n\0]/` control-character argument validation to sync `tryRun` (matching `spawnCommand`), migrated `src/lib/score.mjs` video decoding onto `runAsync` for full Windows `.cmd` process-tree cleanup and timeout safety, and stripped leading UTF-8 BOM (`\uFEFF`) in JSON readers (`src/cli.mjs` `readJsonOption` and `src/lib/blind-review.mjs`).
+
+### Fixed
+- **Non-rhythmic audio beat handling (`beat_map`, `qa_rhythm`)**: Fixed `beatSalience` baseline inflation and fallback grid periodicity checks so white noise and pure voiceover no longer hallucinate BPM grids or falsely fail `gate --release` (returning non-failing `NO_RHYTHM` on embedded audio without explicit `--beats`/`--music`/`--bpm`), and added an energy floor to `beat_map` drop detection so near-silent intros cannot outrank real drops.
+- **Attention valley detection on steady BGM (`qa_attention`)**: Added syllabic amplitude-modulation gating to speech detection so continuous tones or flat background pads no longer mask `attention.valley`.
+- **Media scan, opening legibility & complexity edge cases**: Ignored `attached_pic` album-art streams in `media-scan.mjs`, handled `-Infinity` loudness/peak digital silence without silent bypass, aligned default closing fade-out tail window with `maxFadeOut` (`1.5s`), closed unclosed freeze intervals against video duration, fixed `opening-legibility.mjs` so large 2-character CJK titles are detected alongside more tightly spaced light/dark titles (reporting `decode.corrupt` on incomplete legibility decodes), and fixed `rhythm-complexity.mjs` so identical constant block sequences report `sequenceRepetition = 1`.
+- **Phone-feed review & promo pipeline**: Phone-feed reviews cap timestamps to the first three seconds of the video track, reject contradictory verdicts and invalid swipe times, and surface blind-report verdicts in status summaries. The promo renderer waits for indexed background images, verifies frame count and audio duration, and restores previous outputs on replacement failure.
+- **Plugin manifest & npm README packaging**: Fixed `.claude-plugin/plugin.json` root-relative paths (`./mcp_config.json`, `./skills/video-qa`, `./agents/*`), moved `README.zh-CN.md` to `docs/README.zh-CN.md` so npm displays the English `README.md` by default, and included `agents/` in npm `files`.
+
 ## 0.6.0
 
 ### Added

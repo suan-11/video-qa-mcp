@@ -12,6 +12,8 @@ const r2 = (x) => Number(x.toFixed(2));
 const r3 = (x) => Number(x.toFixed(3));
 
 export const LEGIBILITY_FPS = 3;
+const LIGHT = 1;
+const DARK = 2;
 
 /**
  * Pick the analysis raster size for a video: landscape is scaled to 540px tall,
@@ -57,22 +59,45 @@ export function detectTextLines(gray, w, h, opts = {}) {
       const x1 = Math.min(w, x + rad + 1);
       const area = (y1 - y0) * (x1 - x0);
       const sum = sat[y1 * (w + 1) + x1] - sat[y0 * (w + 1) + x1] - sat[y1 * (w + 1) + x0] + sat[y0 * (w + 1) + x0];
-      if (Math.abs(gray[y * w + x] - sum / area) >= contrast) ink[y * w + x] = 1;
+      // Keep bright strokes separate from their dark halos (and vice versa).
+      // Joining both signs can turn a tightly spaced title into one component.
+      const delta = gray[y * w + x] - sum / area;
+      if (Math.abs(delta) >= contrast) ink[y * w + x] = delta > 0 ? LIGHT : DARK;
     }
   }
 
-  // 8-connected components
-  const labels = new Int32Array(n);
+  const seen = new Uint8Array(n);
   const stack = new Int32Array(n);
-  /** @type {Array<{ x0: number, y0: number, x1: number, y1: number, area: number }>} */
-  const comps = [];
-  let next = 0;
+  // Preserve both edges for thin text. For titles taller than the local
+  // contrast window, also recover strokes separately on light/dark backgrounds.
+  const out = linesFromInk(ink, w, h, seen, stack, LIGHT | DARK, 3);
+  const titles = [
+    ...linesFromInk(ink, w, h, seen, stack, LIGHT, 2 * rad),
+    ...linesFromInk(ink, w, h, seen, stack, DARK, 2 * rad),
+  ];
+  // A halo can itself look like a line. Prefer the tighter of two title boxes.
+  for (const title of titles.sort((a, b) => a.h - b.h)) {
+    const duplicate = out.some(box => {
+      const dx = Math.min(box.x + box.w, title.x + title.w) - Math.max(box.x, title.x);
+      const dy = Math.min(box.y + box.h, title.y + title.h) - Math.max(box.y, title.y);
+      return dx > 0.7 * Math.min(box.w, title.w) && dy > 0.7 * Math.min(box.h, title.h);
+    });
+    if (!duplicate) out.push(title);
+  }
+  return out.sort((a, b) => a.y - b.y || a.x - b.x);
+}
+
+function linesFromInk(ink, w, h, seen, stack, mask, minHeight) {
+  // 8-connected components. Reuse the frame scratch space across masks.
+  seen.fill(0);
+  const n = w * h;
+  const minGlyphHeight = Math.max(3, minHeight * 0.45);
+  const glyphs = [];
   for (let p = 0; p < n; p++) {
-    if (!ink[p] || labels[p]) continue;
-    next++;
+    if (!(ink[p] & mask) || seen[p]) continue;
     let sp = 0;
     stack[sp++] = p;
-    labels[p] = next;
+    seen[p] = 1;
     let x0 = w, y0 = h, x1 = -1, y1 = -1, area = 0;
     while (sp > 0) {
       const q = stack[--sp];
@@ -90,28 +115,21 @@ export function detectTextLines(gray, w, h, opts = {}) {
           const nx = qx + dx;
           if (nx < 0 || nx >= w) continue;
           const r = ny * w + nx;
-          if (ink[r] && !labels[r]) {
-            labels[r] = next;
+          if ((ink[r] & mask) && !seen[r]) {
+            seen[r] = 1;
             stack[sp++] = r;
           }
         }
       }
     }
-    comps.push({ x0, y0, x1, y1, area });
-  }
-
-  // Glyph candidates
-  const maxH = h * 0.25;
-  const glyphs = [];
-  for (const c of comps) {
-    const cw = c.x1 - c.x0 + 1;
-    const ch = c.y1 - c.y0 + 1;
-    if (ch < 3 || ch > maxH) continue;
+    const cw = x1 - x0 + 1;
+    const ch = y1 - y0 + 1;
+    if (ch < minGlyphHeight || ch > h * 0.25) continue;
     if (cw > ch * 10 || cw * 6 < ch) continue;
-    const fill = c.area / (cw * ch);
+    const fill = area / (cw * ch);
     if (fill < 0.08 || fill > 0.95) continue;
     if (cw * ch < 6) continue;
-    glyphs.push({ ...c, cw, ch, cy: (c.y0 + c.y1) / 2 });
+    glyphs.push({ x0, y0, x1, y1, area, ch, cy: (y0 + y1) / 2 });
   }
   glyphs.sort((a, b) => a.x0 - b.x0);
 
@@ -153,7 +171,7 @@ export function detectTextLines(gray, w, h, opts = {}) {
     let c = 0;
     for (let y = ya; y <= yb; y++) {
       const off = y * w;
-      for (let x = xa; x <= xb; x++) c += ink[off + x];
+      for (let x = xa; x <= xb; x++) if (ink[off + x] & mask) c++;
     }
     return c / ((xb - xa + 1) * (yb - ya + 1));
   };
@@ -162,10 +180,10 @@ export function detectTextLines(gray, w, h, opts = {}) {
   for (const ln of lines) {
     const lw = ln.x1 - ln.x0 + 1;
     const lh = ln.y1 - ln.y0 + 1;
-    if (ln.count < 3 || lw < lh * 2) continue;
     // Text glyphs share a common height. Small text needs 3 such glyphs; large text (>= 3% of
     // frame height) often renders each CJK character as a single component, so 2 suffice.
     const tallNeeded = lh >= h * 0.03 ? 2 : 3;
+    if (lh < minHeight || ln.count < tallNeeded || lw < lh * 2) continue;
     if (ln.heights.filter((gh) => gh >= 0.6 * lh).length < tallNeeded) continue;
     // Text strokes cover a moderate share of their line box.
     const density = ln.ink / (lw * lh);
@@ -177,7 +195,6 @@ export function detectTextLines(gray, w, h, opts = {}) {
     if (above > 0.06 || below > 0.06) continue;
     out.push({ x: ln.x0, y: ln.y0, w: lw, h: lh, heightPct: r2((lh / h) * 100), glyphs: ln.count });
   }
-  out.sort((a, b) => a.y - b.y || a.x - b.x);
   return out;
 }
 

@@ -1,7 +1,14 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { getEventListeners } from 'node:events';
-import { createFramePairReader, createFrameReader, tryRunAsync } from '../src/lib/proc.mjs';
+import {
+  DEFAULT_TIMEOUT_MS,
+  createFramePairReader,
+  createFrameReader,
+  resolveTimeoutMs,
+  tryRun,
+  tryRunAsync,
+} from '../src/lib/proc.mjs';
 
 const runNode = (script, opts) => tryRunAsync([process.execPath, '-e', script], opts);
 
@@ -137,4 +144,49 @@ export async function run() {
   const missing = await tryRunAsync(['video-qa-nonexistent-process-41871'], { signal, timeout: 3000 });
   assert.match(missing.spawnError, /ENOENT/);
   assert.equal(getEventListeners(signal, 'abort').length, 0);
+
+  // Sync tryRun must enforce the same control-character guard as spawnCommand.
+  assert.throws(() => tryRun([process.execPath, '-e', 'process.exit(0)\n']), /Invalid control character/);
+  assert.throws(() => tryRun([process.execPath, '-e', 'process.exit(0)\r']), /Invalid control character/);
+  assert.throws(() => tryRun([process.execPath, '-e', 'process.exit(0)\0']), /Invalid control character/);
+  assert.throws(() => tryRun(['node\nbad', '-v']), /Invalid control character/);
+
+  // Configurable default timeout via VIDEO_QA_TIMEOUT_MS, with 0 / Infinity opt-out.
+  assert.ok(Number.isSafeInteger(DEFAULT_TIMEOUT_MS) && DEFAULT_TIMEOUT_MS > 0);
+  const prevTimeoutEnv = process.env.VIDEO_QA_TIMEOUT_MS;
+  try {
+    delete process.env.VIDEO_QA_TIMEOUT_MS;
+    assert.equal(resolveTimeoutMs(), 600_000);
+    assert.equal(resolveTimeoutMs(0), null);
+    assert.equal(resolveTimeoutMs(Infinity), null);
+
+    for (const bad of ['0', '-50', 'abc', '12.5', '99999999999']) {
+      process.env.VIDEO_QA_TIMEOUT_MS = bad;
+      assert.equal(resolveTimeoutMs(), 600_000, `Invalid env ${bad} should fall back to default`);
+    }
+
+    process.env.VIDEO_QA_TIMEOUT_MS = '300';
+    assert.equal(resolveTimeoutMs(), 300);
+    const syncTimed = tryRun([process.execPath, '-e', 'setTimeout(() => {}, 5000)']);
+    assert.equal(syncTimed.status, null);
+    assert.match(syncTimed.spawnError ?? '', /ETIMEDOUT/);
+
+    const asyncTimed = await runNode('setTimeout(() => {}, 5000)');
+    assert.equal(asyncTimed.status, null);
+    assert.equal(asyncTimed.spawnError, 'ETIMEDOUT');
+
+    process.env.VIDEO_QA_TIMEOUT_MS = '50';
+    for (const disable of [0, Infinity]) {
+      const syncDisabled = tryRun([process.execPath, '-e', 'setTimeout(() => process.stdout.write("ok"), 150)'], { timeout: disable });
+      assert.equal(syncDisabled.status, 0, syncDisabled.spawnError);
+      assert.equal(syncDisabled.stdout, 'ok');
+
+      const asyncDisabled = await runNode('setTimeout(() => process.stdout.write("ok"), 150)', { timeout: disable });
+      assert.equal(asyncDisabled.status, 0, asyncDisabled.spawnError);
+      assert.equal(asyncDisabled.stdout, 'ok');
+    }
+  } finally {
+    if (prevTimeoutEnv === undefined) delete process.env.VIDEO_QA_TIMEOUT_MS;
+    else process.env.VIDEO_QA_TIMEOUT_MS = prevTimeoutEnv;
+  }
 }

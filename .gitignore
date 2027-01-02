@@ -10,6 +10,9 @@ node_modules/
 *.mp3
 promo/vo_clips/*_????????.mp3
 promo/assets/
+promo/__pycache__/
+promo/beats.json
+promo/release/captions.srt
 *.jpg
 *.png
 !examples/

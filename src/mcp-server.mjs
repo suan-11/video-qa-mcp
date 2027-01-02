@@ -18,10 +18,12 @@ import { runCaptionsProbeAsync } from './lib/captions-probe.mjs';
 import { checkRenderJsonTextLegibility, loadExternalReport } from './lib/external-reports.mjs';
 import { runAttentionScore } from './lib/score.mjs';
 import {
+  assertValidRequestId,
   getBlindReviewStatus,
   prepareBlindReview,
   prepareCompareBlindReview,
   readBlindArtifactImages,
+  reviewRootDir,
   verifyBlindReview,
   verifyCompareBlindReview,
 } from './lib/blind-review.mjs';
@@ -248,13 +250,31 @@ export const TOOLS = [
         work_dir: { type: 'string' },
         requestId: { type: 'string' },
         blind_report: { type: 'object' },
-        feed_verdict: { type: 'object' },
+        feed_verdict: {
+          type: 'object',
+          description: 'Independent decision from the phone-feed strip. A swipe forces revise.',
+          required: ['decision', 'reason'],
+          properties: {
+            decision: { type: 'string', enum: ['stay', 'swipe'] },
+            swipe_at_sec: {
+              type: ['number', 'null'], minimum: 0, maximum: 3,
+              description: 'Use null for stay. For swipe, supply a timestamp within the first 3 seconds of the video track, excluding any audio tail.',
+            },
+            reason: { type: 'string', minLength: 1 },
+            readable_text: { type: 'array', items: { type: 'string' } },
+          },
+        },
         panel_reports: { type: 'array', items: { type: 'object' } },
         comparison_report: { type: 'object' },
         script_or_brief_path: { type: 'string' },
         facts_path: { type: 'string' },
         checks: { type: 'object' },
+        artifacts: {
+          type: 'array',
+          items: { type: 'string', enum: ['opening_0_3s', 'contact_sheet', 'feed_0_3s', 'audio_profile'] },
+        },
         include_images: { type: 'boolean', default: false },
+        strict: { type: 'boolean', default: false },
       },
     },
   },
@@ -662,13 +682,19 @@ export function startMcpServer() {
         if (
           name === 'review_blind' &&
           args?.include_images === true &&
-          (args?.action === 'prepare' || args?.action === 'status') &&
+          (args?.action === 'prepare' || args?.action === 'status' || args?.action === 'compare_prepare') &&
           data &&
           typeof data === 'object' &&
           'artifacts' in data &&
           data.artifacts
         ) {
-          content.push(...(await readBlindArtifactImages(data.artifacts)));
+          const jobDir = 'jobDir' in data && typeof data.jobDir === 'string'
+            ? data.jobDir
+            : path.join(reviewRootDir(args.work_dir || process.cwd()), assertValidRequestId(args.requestId));
+          content.push(...(await readBlindArtifactImages(data.artifacts, {
+            jobDir,
+            ...(Array.isArray(args.artifacts) ? { artifacts: args.artifacts } : {}),
+          })));
         }
         send({
           jsonrpc: '2.0',

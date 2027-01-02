@@ -175,6 +175,7 @@ export function estimateCircularPhase(onsets, period) {
  * Reconstruct beat period and phase from onset timestamps using median interval +
  * circular mean phase + least-squares slope/intercept refinement.
  * @param {number[]} onsets
+ * @returns {{ bpm: number, period: number, phase: number, onsetsUsed: number, inlierRatio?: number } | null}
  */
 export function fitBeatGrid(onsets) {
   if (!Array.isArray(onsets) || onsets.length < 4) return null;
@@ -183,7 +184,7 @@ export function fitBeatGrid(onsets) {
     const d = onsets[i] - onsets[i - 1];
     if (d >= 0.25 && d <= 2.0) iv.push(d);
   }
-  if (!iv.length) return null;
+  if (iv.length < 3) return null;
   iv.sort((a, b) => a - b);
   let period = iv[Math.floor(iv.length / 2)];
   while (period < 0.35) period *= 2;
@@ -191,22 +192,27 @@ export function fitBeatGrid(onsets) {
 
   let phase = estimateCircularPhase(onsets, period);
 
-  // Least-squares refinement to eliminate long-duration drift
-  const pairs = [];
-  for (const t of onsets) {
-    const k = Math.round((t - phase) / period);
-    const err = t - (phase + k * period);
-    if (Math.abs(err) <= Math.min(0.08, period * 0.2)) {
-      pairs.push([k, t]);
+  const collectInliers = (p, ph) => {
+    const tol = Math.min(0.06, p * 0.15);
+    /** @type {Array<[number, number]>} */
+    const pairs = [];
+    for (const t of onsets) {
+      const k = Math.round((t - ph) / p);
+      const err = t - (ph + k * p);
+      if (Math.abs(err) <= tol) pairs.push([k, t]);
     }
-  }
-  if (pairs.length >= 4) {
-    const n = pairs.length;
+    return { pairs, tol };
+  };
+
+  // Least-squares refinement to eliminate long-duration drift
+  const initial = collectInliers(period, phase);
+  if (initial.pairs.length >= 4) {
+    const n = initial.pairs.length;
     let sk = 0;
     let st = 0;
     let skk = 0;
     let skt = 0;
-    for (const [k, t] of pairs) {
+    for (const [k, t] of initial.pairs) {
       sk += k;
       st += t;
       skk += k * k;
@@ -223,11 +229,36 @@ export function fitBeatGrid(onsets) {
     }
   }
 
+  // Reject non-periodic onset streams (e.g. white noise / speech) whose inlier
+  // fraction and circular phase concentration do not clearly exceed random chance.
+  const final = collectInliers(period, phase);
+  const inlierRatio = final.pairs.length / onsets.length;
+  const chance = Math.min(1, (2 * final.tol) / period);
+  const se = Math.sqrt((chance * (1 - chance)) / onsets.length);
+  const zScore = se > 0 ? (inlierRatio - chance) / se : 0;
+  let cx = 0;
+  let cy = 0;
+  for (const t of onsets) {
+    const ang = (2 * Math.PI * ((((t - phase) % period) + period) % period)) / period;
+    cx += Math.cos(ang);
+    cy += Math.sin(ang);
+  }
+  const phaseConcentration = Math.hypot(cx, cy) / onsets.length;
+  if (
+    final.pairs.length < 4 ||
+    inlierRatio < Math.max(0.55, chance + 0.25) ||
+    zScore < 2.5 ||
+    phaseConcentration < 0.4
+  ) {
+    return null;
+  }
+
   return {
     bpm: Number((60 / period).toFixed(2)),
     period,
     phase,
     onsetsUsed: onsets.length,
+    inlierRatio: Number(inlierRatio.toFixed(3)),
   };
 }
 
@@ -602,6 +633,15 @@ export async function runRhythmProbeAsync(mediaPath, opts = {}) {
   }
 
   if (!grid) {
+    const forcedBeatSource = Boolean(opts.beatsPath || opts.musicPath || (opts.bpm && Number(opts.bpm) > 0));
+    if (!forcedBeatSource) {
+      return {
+        status: 'NO_RHYTHM',
+        reason: 'No periodic musical beat detected in audio',
+        cuts_source: wantCuts ? cutsSource : null,
+        findings: [],
+      };
+    }
     return {
       status: 'INSUFFICIENT_DATA',
       reason: `Could not reconstruct beat grid (only ${onsetsCount} bass onsets detected)`,

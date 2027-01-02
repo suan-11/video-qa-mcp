@@ -209,6 +209,10 @@ export async function run() {
     const shortVideo = path.join(tmp, 'three-frames.mp4');
     const short = runSync([...ffmpegArgv(), '-v', 'error', '-i', goodVideo, '-an', '-frames:v', '3', shortVideo]);
     assert.equal(short.status, 0, short.stderr);
+    // Clips shorter than half a 3 fps interval still have a legibility sample.
+    const shortHook = runSync([process.execPath, BIN, 'hook', shortVideo, '--json']);
+    assert.equal(shortHook.status, 0, shortHook.stderr);
+    assert.equal(JSON.parse(shortHook.stdout).metrics.legibility.sampledFrames, 1);
     const shortGate = runSync([process.execPath, BIN, 'gate', shortVideo, '--strict', '--no-hook', '--json']);
     assert.equal(shortGate.status, 1);
     const shortResult = JSON.parse(shortGate.stdout);
@@ -395,7 +399,25 @@ export async function run() {
       },
       {
         jsonrpc: '2.0',
-        id: 7,
+        id: 111,
+        method: 'tools/call',
+        params: {
+          name: 'review_blind',
+          arguments: { action: 'status', work_dir: tmp, requestId: 'req-e2e-1', include_images: true, artifacts: ['feed_0_3s'] },
+        },
+      },
+      {
+        jsonrpc: '2.0',
+        id: 112,
+        method: 'tools/call',
+        params: {
+          name: 'review_blind',
+          arguments: { action: 'status', work_dir: tmp, requestId: 'req-e2e-1', include_images: true, artifacts: ['audio_profile'] },
+        },
+      },
+      {
+        jsonrpc: '2.0',
+        id: 113,
         method: 'tools/call',
         params: {
           name: 'review_blind',
@@ -403,6 +425,7 @@ export async function run() {
             action: 'verify',
             work_dir: tmp,
             requestId: 'req-e2e-1',
+            strict: true,
             blind_report: {
               impression: 'Clear test pattern with rhythmic pulse.',
               observations: [{ second: 0.5, observation: 'Visible test pattern frame' }],
@@ -416,16 +439,97 @@ export async function run() {
           },
         },
       },
+      {
+        jsonrpc: '2.0',
+        id: 7,
+        method: 'tools/call',
+        params: {
+          name: 'review_blind',
+          arguments: {
+            action: 'verify',
+            work_dir: tmp,
+            requestId: 'req-e2e-1',
+            strict: true,
+            feed_verdict: { decision: 'stay', swipe_at_sec: null, reason: 'Clear rhythmic color cuts.', readable_text: [] },
+            blind_report: {
+              impression: 'Clear test pattern with rhythmic pulse.',
+              observations: [{ second: 0.5, observation: 'Visible test pattern frame' }],
+            },
+            checks: {
+              question: { status: 'pass', evidence: 'Opening visual establishes test scope', second: 0.5 },
+              causality: { status: 'pass', evidence: 'Motion progresses continuously', second: 1.5 },
+              mapping: { status: 'pass', evidence: 'Audio pulse matches visual beat', second: 2.0 },
+              conclusion: { status: 'pass', evidence: 'Ends cleanly at 4.0s', second: 3.8 },
+            },
+          },
+        },
+      },
+      {
+        jsonrpc: '2.0',
+        id: 114,
+        method: 'tools/call',
+        params: {
+          name: 'review_blind',
+          arguments: {
+            action: 'verify',
+            work_dir: tmp,
+            requestId: 'req-e2e-1',
+            blind_report: {
+              impression: 'Overwrite attempt.',
+              observations: [{ second: 0.5, observation: 'Overwrite attempt.' }],
+            },
+            checks: {
+              question: { status: 'pass', evidence: 'Overwrite', second: 0.5 },
+              causality: { status: 'pass', evidence: 'Overwrite', second: 1.5 },
+              mapping: { status: 'pass', evidence: 'Overwrite', second: 2.0 },
+              conclusion: { status: 'pass', evidence: 'Overwrite', second: 3.8 },
+            },
+          },
+        },
+      },
+      {
+        jsonrpc: '2.0',
+        id: 115,
+        method: 'tools/call',
+        params: {
+          name: 'review_blind',
+          arguments: {
+            action: 'compare_prepare',
+            video_a: badVideo,
+            video_b: goodVideo,
+            work_dir: tmp,
+            requestId: 'cmp-e2e-1',
+            include_images: true,
+          },
+        },
+      },
+      {
+        jsonrpc: '2.0',
+        id: 116,
+        method: 'tools/call',
+        params: {
+          name: 'review_blind',
+          arguments: {
+            action: 'status',
+            work_dir: tmp,
+            requestId: 'cmp-e2e-1',
+            include_images: true,
+            artifacts: ['opening_0_3s', 'audio_profile'],
+          },
+        },
+      },
     ]);
 
     assert.equal(mcp.code, 0, `MCP process failed: ${mcp.stderr}`);
-    assert.equal(mcp.lines.length, 20);
+    assert.equal(mcp.lines.length, 26);
     const byId = (id) => mcp.lines.find((l) => l.id === id);
     assert.ok(byId(1).result.capabilities.prompts, 'initialize must advertise prompts capability');
     assert.equal(byId(2).result.tools.length, 12);
     assert.equal(byId(8).result.prompts.length, 2);
     assert.ok(byId(9).result.messages[0].content.text.includes('320x180'));
-    assert.ok(byId(10).result.messages[0].content.text.includes('include_images: true'));
+    const blindPrompt = byId(10).result.messages[0].content.text;
+    assert.ok(blindPrompt.includes('include_images: true'));
+    assert.match(blindPrompt, /feed_0_3s\.jpg.*timestamps_sec/);
 
     const statusContent = byId(11).result.content;
     assert.equal(statusContent.length, 4, 'status with include_images=true must return text + 3 JPEG image blocks');
@@ -438,6 +542,35 @@ export async function run() {
     assert.equal(statusContent[3].type, 'image');
     assert.equal(statusContent[3].mimeType, 'image/jpeg');
     assert.ok(statusContent[3].data.startsWith('/9j/'), 'feed_0_3s image must be valid base64 JPEG');
+
+    const feedOnlyContent = byId(111).result.content;
+    assert.equal(feedOnlyContent.length, 2, 'artifacts=["feed_0_3s"] must return text + 1 JPEG image block');
+    assert.equal(feedOnlyContent[1].type, 'image');
+    assert.equal(feedOnlyContent[1].data, statusContent[3].data);
+
+    const audioOnlyContent = byId(112).result.content;
+    assert.equal(audioOnlyContent.length, 2, 'artifacts=["audio_profile"] must return text + 1 JPEG image block');
+    assert.equal(audioOnlyContent[1].type, 'image');
+    assert.ok(audioOnlyContent[1].data.startsWith('/9j/'), 'audio_profile image must be valid base64 JPEG');
+
+    assert.equal(byId(113).result.isError, true, 'strict verify without feed_verdict must fail');
+    assert.match(byId(113).result.content[0].text, /feed_verdict is required in strict mode/);
+
+    assert.equal(byId(114).result.isError, true, 're-verifying an already-sealed review must fail');
+    assert.match(byId(114).result.content[0].text, /already sealed and cannot be overwritten/);
+
+    const cmpPrepContent = byId(115).result.content;
+    assert.equal(cmpPrepContent.length, 5, 'compare_prepare with include_images=true must return text + 4 JPEG image blocks');
+    for (let i = 1; i <= 4; i++) {
+      assert.equal(cmpPrepContent[i].type, 'image');
+      assert.ok(cmpPrepContent[i].data.startsWith('/9j/'));
+    }
+    const cmpStatusContent = byId(116).result.content;
+    assert.equal(cmpStatusContent.length, 5, 'compare status with opening_0_3s + audio_profile must return text + 4 JPEG image blocks');
+    for (let i = 1; i <= 4; i++) {
+      assert.equal(cmpStatusContent[i].type, 'image');
+      assert.ok(cmpStatusContent[i].data.startsWith('/9j/'));
+    }
 
     const qaRes = JSON.parse(byId(3).result.content[0].text);
     assert.equal(qaRes.ok, false);

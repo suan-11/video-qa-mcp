@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { applyWaiversAndSummarize, isGatePassing } from '../src/lib/tiers.mjs';
+import { applyWaiversAndSummarize, isGatePassing, probePassed } from '../src/lib/tiers.mjs';
 import { activeWaiversForTarget, addWaiverEntry, auditWaivers, loadAndAuditWaivers, validateWaiver } from '../src/lib/waivers.mjs';
 
 export async function run() {
@@ -24,6 +24,15 @@ export async function run() {
   const reflexRes = applyWaiversAndSummarize([{ code: 'density.static_span', message: 'hold 4s' }]);
   assert.equal(isGatePassing(reflexRes.tiers, false), true);
   assert.equal(isGatePassing(reflexRes.tiers, true), false);
+
+  // 2b. probePassed treats NO_RHYTHM as passing even in strict/release mode (unless floor active),
+  // while keeping INSUFFICIENT_DATA failing in strict mode.
+  const cleanTiers = applyWaiversAndSummarize([]).tiers;
+  assert.equal(probePassed('NO_RHYTHM', cleanTiers, false), true);
+  assert.equal(probePassed('NO_RHYTHM', cleanTiers, true), true);
+  assert.equal(probePassed('NO_RHYTHM', floorRes.tiers, true), false);
+  assert.equal(probePassed('INSUFFICIENT_DATA', cleanTiers, false), true);
+  assert.equal(probePassed('INSUFFICIENT_DATA', cleanTiers, true), false);
 
   // 3. Waiver validation & duplicate reason rejection
   assert.equal(validateWaiver({ judge: 'decode.corrupt', guard: 'x', reason: 'long enough reason text' }).ok, false);

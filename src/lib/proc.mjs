@@ -5,6 +5,34 @@ import { mkdir, rename, writeFile, unlink } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
+const FALLBACK_TIMEOUT_MS = 600_000;
+
+/**
+ * Parse a positive 32-bit integer timeout from an environment variable string.
+ * @param {string | undefined} raw
+ * @returns {number | null}
+ */
+function parsePositiveTimeoutEnv(raw) {
+  if (raw == null || !/^\s*\d+\s*$/.test(raw)) return null;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isSafeInteger(parsed) && parsed > 0 && parsed <= 0x7fffffff ? parsed : null;
+}
+
+/** Default subprocess timeout in ms (VIDEO_QA_TIMEOUT_MS if valid positive int, else 600_000 = 10 min). */
+export const DEFAULT_TIMEOUT_MS = parsePositiveTimeoutEnv(process.env.VIDEO_QA_TIMEOUT_MS) ?? FALLBACK_TIMEOUT_MS;
+
+/**
+ * Resolve effective subprocess timeout in ms.
+ * Pass 0 or Infinity to explicitly disable timeouts; otherwise defaults to VIDEO_QA_TIMEOUT_MS or 600_000.
+ * @param {number} [timeout]
+ * @returns {number | null}
+ */
+export function resolveTimeoutMs(timeout) {
+  if (timeout === 0 || timeout === Infinity) return null;
+  if (typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0) return timeout;
+  return parsePositiveTimeoutEnv(process.env.VIDEO_QA_TIMEOUT_MS) ?? FALLBACK_TIMEOUT_MS;
+}
+
 function isFileSync(filePath) {
   try { return statSync(filePath).isFile(); }
   catch { return false; }
@@ -83,9 +111,9 @@ export function spawnCommand(cmd, args = [], options = {}) {
   if (!Array.isArray(args) || args.some((a) => typeof a !== 'string' || /[\r\n\0]/.test(a))) {
     throw Error('Invalid control character in command argument');
   }
-  if (process.platform !== 'win32') return spawn(cmd, args, options);
-
   const resolved = resolveCommand(cmd, options.env);
+  if (process.platform !== 'win32') return spawn(resolved, args, options);
+
   if (/\.(cmd|bat)$/i.test(resolved)) {
     const tokens = [resolved, ...args];
     for (const token of tokens) {
@@ -129,7 +157,10 @@ export function terminate(child) {
 export function tryRun(argv, opts = {}) {
   const rawCmd = argv[0];
   const args = argv.slice(1);
-  let cmd = process.platform === 'win32' ? resolveCommand(rawCmd) : rawCmd;
+  if (args.some((a) => typeof a !== 'string' || /[\r\n\0]/.test(a))) {
+    throw Error('Invalid control character in command argument');
+  }
+  let cmd = resolveCommand(rawCmd);
   let spawnArgs = args;
   let verbatim = false;
 
@@ -144,6 +175,7 @@ export function tryRun(argv, opts = {}) {
     verbatim = true;
   }
 
+  const timeoutMs = resolveTimeoutMs(opts.timeout);
   const r = spawnSync(cmd, spawnArgs, {
     cwd: opts.cwd,
     input: opts.input,
@@ -152,7 +184,7 @@ export function tryRun(argv, opts = {}) {
     shell: false,
     ...(verbatim ? { windowsVerbatimArguments: true } : {}),
     maxBuffer: opts.maxBuffer ?? (1 << 28),
-    ...(opts.timeout ? { timeout: opts.timeout, killSignal: 'SIGKILL' } : {}),
+    ...(timeoutMs != null ? { timeout: timeoutMs, killSignal: 'SIGKILL' } : {}),
   });
   const stdoutBuf = r.stdout ?? Buffer.alloc(0);
   return {
@@ -292,7 +324,8 @@ export function tryRunAsync(argv, opts = {}) {
     };
     const onAbort = () => abort('ABORT_ERR');
     signal?.addEventListener('abort', onAbort, { once: true });
-    const timer = opts.timeout ? setTimeout(() => abort('ETIMEDOUT'), opts.timeout) : null;
+    const timeoutMs = resolveTimeoutMs(opts.timeout);
+    const timer = timeoutMs != null ? setTimeout(() => abort('ETIMEDOUT'), timeoutMs) : null;
 
     child.stdout.on('error', err => abort(err.message));
     child.stderr.on('error', err => abort(err.message));

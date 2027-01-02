@@ -3,9 +3,10 @@ import json
 import shutil
 import subprocess
 import tempfile
-from contextlib import ExitStack
 from pathlib import Path
 from playwright.sync_api import sync_playwright
+
+from install_outputs import install_outputs
 
 ROOT = Path(__file__).resolve().parent
 RELEASE = ROOT / "release"
@@ -251,33 +252,7 @@ def build_pack(stage):
 
 def install_pack(stage):
     names = (MASTER_DST.name, CAPTIONS_DST.name, "cover-16x9.png", "cover-4x3.png", "cover-3x4.png")
-    for name in names:
-        if not (stage / name).is_file() or not (stage / name).stat().st_size:
-            raise RuntimeError(f"Missing or empty release file: {name}")
-
-    # Keep backups outside the disposable stage in case rollback itself fails.
-    backup = Path(tempfile.mkdtemp(dir=ROOT, prefix=".release-backup-"))
-    try:
-        with ExitStack() as rollback:
-            if not RELEASE.exists():
-                RELEASE.mkdir()
-                rollback.callback(RELEASE.rmdir)
-            for name in names:
-                target = RELEASE / name
-                had_original = target.is_file() or target.is_symlink()
-                if had_original:
-                    original = target.replace(backup / name)
-                    rollback.callback(original.replace, target)
-                (stage / name).replace(target)
-                if not had_original:
-                    rollback.callback(target.unlink, missing_ok=True)
-            rollback.pop_all()
-    except BaseException as error:
-        if any(backup.iterdir()):
-            raise RuntimeError(f"Release rollback incomplete. Recover original files from {backup}") from error
-        backup.rmdir()
-        raise
-    shutil.rmtree(backup)
+    install_outputs(stage, RELEASE, names, "release")
 
 
 def main():

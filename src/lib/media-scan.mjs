@@ -42,7 +42,7 @@ function parseProbePayload(file, r) {
     throw new Error(`ffprobe output is not valid JSON: ${String(e.message)}`);
   }
   const streams = Array.isArray(j.streams) ? j.streams : [];
-  const v = streams.find((s) => s.codec_type === 'video');
+  const v = streams.find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic);
   const a = streams.find((s) => s.codec_type === 'audio');
   const fps = parseFrameRate(v?.avg_frame_rate) || parseFrameRate(v?.r_frame_rate) || 0;
   const durations = [j.format?.duration, ...streams.map((s) => s.duration)].map(Number).filter(Number.isFinite);
@@ -264,8 +264,9 @@ export function scanMediaFile(file, opts = {}) {
     if (r.status !== 0) {
       throw new Error(`black/freeze scan failed: ${(r.stderr || '').trim().split(/\r?\n/).slice(-3).join(' ')}`);
     }
-    const close = (list) => list.map((x) => (x.end === null && info.duration
-      ? { start: x.start, end: info.duration, duration: Math.max(0, info.duration - x.start) }
+    const boundaryDur = info.videoDuration || info.duration;
+    const close = (list) => list.map((x) => (x.end === null && boundaryDur
+      ? { start: x.start, end: boundaryDur, duration: Math.max(0, boundaryDur - x.start) }
       : x));
     black = close(parseDetectIntervals(r.stderr, 'black'));
     freeze = close(parseDetectIntervals(r.stderr, 'freeze'));
@@ -279,11 +280,7 @@ export function scanMediaFile(file, opts = {}) {
       '-map', '0:a:0', '-af', 'volumedetect', '-f', 'null', '-',
     ], { timeout, maxBuffer: 1 << 24 });
     if (r.status === 0) {
-      const grab = (key) => {
-        const m = String(r.stderr).match(new RegExp(`${key}:\\s*(-?inf|-?[\\d.]+)\\s*dB`, 'i'));
-        return m ? (m[1] === '-inf' ? -Infinity : Number(m[1])) : null;
-      };
-      audio = { meanDb: grab('mean_volume'), peakDb: grab('max_volume') };
+      audio = parseVolumedetect(r.stderr);
     }
     if (opts.loudness !== false) {
       try {
@@ -297,6 +294,7 @@ export function scanMediaFile(file, opts = {}) {
   return {
     file,
     duration: info.duration,
+    videoDuration: info.videoDuration,
     fps: info.fps,
     width: info.width,
     height: info.height,
@@ -453,9 +451,9 @@ const UGC_LOUDNESS_PLATFORMS = new Set(['tiktok', 'reels', 'shorts', 'bilibili',
 
 export function classifyMediaFindings(scan, opts = {}) {
   const head = opts.head ?? 0.5;
-  const tail = opts.tail ?? 1.2;
   const maxFadeIn = opts.maxFadeIn ?? 1.5;
   const maxFadeOut = opts.maxFadeOut ?? 1.5;
+  const tail = opts.tail ?? maxFadeOut;
   const maxFreeze = opts.maxFreeze ?? 3.0;
   const duration = Number(scan?.duration) || 0;
   const vidDur = Number(scan?.videoDuration || scan?.duration) || 0;
@@ -509,7 +507,7 @@ export function classifyMediaFindings(scan, opts = {}) {
     return overlap > 0 && overlap >= f.duration * 0.8;
   });
 
-  for (const f of closeIntervals(scan?.freeze, duration)) {
+  for (const f of closeIntervals(scan?.freeze, vidDur || duration)) {
     if (mostlyBlack(f)) continue;
     if (f.duration >= maxFreeze) {
       findings.push({
@@ -520,13 +518,14 @@ export function classifyMediaFindings(scan, opts = {}) {
     }
   }
 
+  const audioPresent = scan?.hasAudio !== false;
   if (scan?.audio) {
     const { peakDb } = scan.audio;
-    if (Number.isFinite(peakDb) && peakDb <= -60) {
+    if ((peakDb === -Infinity && audioPresent) || (Number.isFinite(peakDb) && peakDb <= -60)) {
       findings.push({
         code: 'audio.silent',
         at: null,
-        message: `Audio track is effectively silent (peak ${peakDb.toFixed(1)} dB)`,
+        message: `Audio track is effectively silent (peak ${peakDb === -Infinity ? '-inf' : peakDb.toFixed(1)} dB)`,
       });
     } else if (Number.isFinite(peakDb) && peakDb >= -0.1) {
       findings.push({
@@ -540,17 +539,22 @@ export function classifyMediaFindings(scan, opts = {}) {
   if (scan?.loudness) {
     const { i, tp, lra, target } = scan.loudness;
     const isUgcPlatform = Boolean(opts.platform && UGC_LOUDNESS_PLATFORMS.has(String(opts.platform)));
-    if (Number.isFinite(i) && isUgcPlatform && i < target.i - 2.5) {
+    const hasLoudnessI = Number.isFinite(i) || (i === -Infinity && audioPresent);
+    if (hasLoudnessI && isUgcPlatform && i < target.i - 2.5) {
       findings.push({
         code: 'audio.loudness_too_quiet',
         at: null,
-        message: `Loudness ${i.toFixed(1)} LUFS is ${(target.i - i).toFixed(1)} LU quieter than ${opts.platform} target (${target.i} LUFS)`,
+        message: i === -Infinity
+          ? `Loudness -inf LUFS (digital silence) is quieter than ${opts.platform} target (${target.i} LUFS)`
+          : `Loudness ${i.toFixed(1)} LUFS is ${(target.i - i).toFixed(1)} LU quieter than ${opts.platform} target (${target.i} LUFS)`,
       });
-    } else if (Number.isFinite(i) && Math.abs(i - target.i) > 1.0) {
+    } else if (hasLoudnessI && Math.abs(i - target.i) > 1.0) {
       findings.push({
         code: 'audio.loudness_offset',
         at: null,
-        message: `Loudness ${i.toFixed(1)} LUFS deviates from ${target.i} LUFS target`,
+        message: i === -Infinity
+          ? `Loudness -inf LUFS (digital silence) deviates from ${target.i} LUFS target`
+          : `Loudness ${i.toFixed(1)} LUFS deviates from ${target.i} LUFS target`,
       });
     }
     if (Number.isFinite(tp) && tp > target.tp) {

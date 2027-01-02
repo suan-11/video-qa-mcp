@@ -25,4 +25,4 @@ Return strict JSON matching `feed_verdict`:
   "readable_text": ["Exact headline text effortlessly readable at 360px"]
 }
 ```
-Set `swipe_at_sec` to `null` when `decision` is `"stay"`, or the exact second in `[0, 3]` where you would scroll away when `decision` is `"swipe"`.
+Use the six supplied timestamps in row order, left to right. Set `swipe_at_sec` to `null` for `"stay"`. For `"swipe"`, use a number between 0 and the end of the supplied review window, at most 3 seconds.

@@ -4,12 +4,17 @@ import io
 import json
 import runpy
 import shutil
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from subprocess import CompletedProcess
 from unittest.mock import MagicMock, patch
+
+# CI uses -I, which omits the script directory. Allow the shared installer
+# to load while keeping the scripts and all of their outputs in private copies.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
 class ReleasePackTest(unittest.TestCase):
@@ -139,6 +144,79 @@ class ReleasePackTest(unittest.TestCase):
         self.assertIn("83/100", self.output.getvalue())
         self.assertIn(hashlib.sha256(b"new video").hexdigest(), self.output.getvalue())
         self.assertFalse(list(self.root.glob(".release-*")))
+
+
+class RenderInputTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="promo inputs ")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.script = self.root / "render_video.py"
+        shutil.copyfile(Path(__file__).with_name(self.script.name), self.script)
+        (self.root / "cues.json").write_text("[]", encoding="utf-8")
+        (self.root / "template.html").write_text("<html></html>", encoding="utf-8")
+        self.frames = self.root / "assets" / "prev_open"
+        self.frames.mkdir(parents=True)
+        for index in range(1, 121):
+            (self.frames / f"f_{index:03}.jpg").write_bytes(b"frame")
+        self.audio = self.root / "audio_master.wav"
+        self.audio.write_bytes(b"audio")
+        self.cover = self.root / "cover.png"
+        self.video = self.root / "video-qa-mcp-v0.6.0-promo.mp4"
+        self.cover.write_bytes(b"old cover")
+        self.video.write_bytes(b"old video")
+        self.playwright = MagicMock()
+        browser = self.playwright.sync_playwright.return_value.__enter__.return_value.chromium.launch.return_value
+        self.page = browser.new_page.return_value
+        self.page.screenshot.side_effect = lambda path=None, **kw: Path(path).write_bytes(b"new cover") if path else b"png"
+
+    def assert_preserved(self, error, message):
+        def start_encoder(command, **kwargs):
+            Path(command[-1]).write_bytes(b"partial video")
+            proc = MagicMock()
+            proc.__enter__.return_value = proc
+            proc.returncode = 0
+            return proc
+
+        with patch.dict("sys.modules", {"playwright.sync_api": self.playwright}), \
+                patch("subprocess.Popen", side_effect=start_encoder), redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(error, message):
+                runpy.run_path(str(self.script), run_name="__main__")
+        self.assertEqual(self.video.read_bytes(), b"old video")
+        self.assertEqual(self.cover.read_bytes(), b"old cover")
+        self.assertFalse(list(self.root.glob(".render-*")))
+
+    def test_failed_frame_keeps_previous_video_and_cover(self):
+        self.page.evaluate.side_effect = [None, None, None, RuntimeError("broken JPEG")]
+        self.assert_preserved(RuntimeError, "broken JPEG")
+
+    def test_missing_inputs_stop_before_render(self):
+        self.playwright.sync_playwright.side_effect = AssertionError("started a partial render")
+        last = self.frames / "f_120.jpg"
+        last.unlink()
+        self.assert_preserved(FileNotFoundError, "f_120.jpg")
+        last.write_bytes(b"last frame")
+        self.audio.write_bytes(b"")
+        self.assert_preserved(FileNotFoundError, "audio_master.wav")
+        self.playwright.sync_playwright.assert_not_called()
+
+    def test_short_output_keeps_previous_video_and_cover(self):
+        streams = [dict(codec_type="video", nb_frames="1190"), dict(codec_type="audio", duration="39.66")]
+        with patch("subprocess.check_output", return_value=json.dumps({"streams": streams})):
+            self.assert_preserved(RuntimeError, "Incomplete promo")
+
+    def test_locked_cover_keeps_previous_video_and_cover(self):
+        streams = [dict(codec_type="video", nb_frames="1200"), dict(codec_type="audio", duration="40.0")]
+        replace = Path.replace
+
+        def lock_new_cover(path, target):
+            if target == self.cover and path.read_bytes() == b"new cover":
+                raise PermissionError("cover locked")
+            return replace(path, target)
+
+        with patch("subprocess.check_output", return_value=json.dumps({"streams": streams})), \
+                patch.object(Path, "replace", lock_new_cover):
+            self.assert_preserved(PermissionError, "cover locked")
 
 
 if __name__ == "__main__":

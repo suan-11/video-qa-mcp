@@ -109,13 +109,13 @@ function parseCuts(value) {
 }
 
 function readJsonOption(raw) {
-  const s = String(raw ?? '').trim();
+  const s = String(raw ?? '').replace(/^\uFEFF/, '').trim();
   if (!s) throw new Error('Missing JSON value');
   if (s.startsWith('@')) {
-    return JSON.parse(readFileSync(path.resolve(s.slice(1)), 'utf8'));
+    return JSON.parse(readFileSync(path.resolve(s.slice(1)), 'utf8').replace(/^\uFEFF/, ''));
   }
   if (!s.startsWith('{') && !s.startsWith('[') && existsSync(s)) {
-    return JSON.parse(readFileSync(path.resolve(s), 'utf8'));
+    return JSON.parse(readFileSync(path.resolve(s), 'utf8').replace(/^\uFEFF/, ''));
   }
   return JSON.parse(s);
 }
@@ -649,6 +649,7 @@ export async function runCli(argv) {
           blind_report: readJsonOption(values['blind-report']),
           ...(values['feed-verdict'] !== undefined ? { feed_verdict: readJsonOption(values['feed-verdict']) } : {}),
           checks: readJsonOption(values.checks),
+          ...(values.strict ? { strict: true } : {}),
           ...(values['work-dir'] !== undefined ? { work_dir: values['work-dir'] } : {}),
           ...(values.script !== undefined ? { script_or_brief_path: values.script } : {}),
           ...(values.facts !== undefined ? { facts_path: values.facts } : {}),

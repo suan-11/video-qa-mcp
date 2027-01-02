@@ -1,6 +1,6 @@
 {
   "name": "video-qa-mcp",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Zero-dependency cross-engine video QA, beat alignment, fact verification, and two-stage isolated blind review for Remotion, HyperFrames, raea, Manim, Motion Canvas, and FFmpeg.",
   "author": {
     "name": "suan-11",
@@ -8,12 +8,12 @@
   },
   "repository": "https://github.com/suan-11/video-qa-mcp",
   "license": "MIT",
-  "mcpServers": "../mcp_config.json",
+  "mcpServers": "./mcp_config.json",
   "skills": [
-    "../skills/video-qa"
+    "./skills/video-qa"
   ],
   "agents": [
-    "../agents/video-blind-reviewer.md",
-    "../agents/video-feed-scroller.md"
+    "./agents/video-blind-reviewer.md",
+    "./agents/video-feed-scroller.md"
   ]
 }

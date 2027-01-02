@@ -13,7 +13,7 @@ All numeric claims displayed in visuals, captions, and voiceover are verified ag
 - Speech frequency band: `300` Hz to `3400` Hz (`300-3400Hz`)
 - Opening hook window: `0` to `3` seconds (`0-3s`, `3s`), payoff target `1.0` second (`1.0s`)
 - Opening mobile legibility probe (v0.6.0): `960x540` raster at `3` fps, `2.5%` minimum text height (`minTextPct`), `4` small-line trigger, `10` max simultaneous text lines (`maxTextLines`)
-- Real audit of previous v0.5.0 promo opening (`promo/feedback/2026-12-31-opening-swipe.json`): v0.5.0 `hookScore` `100` -> v0.6.0 `hookScore` `75`, caught `19` tiny/stacked text lines (smallest `1.3%`), isolated `360px` phone-feed blind scroller swiped at `0.75s`
+- Real audit of the previous v0.5.0 promo master (`promo/feedback/2026-12-31-opening-swipe.json`): v0.5.0 `hookScore` `100` -> v0.6.0 `hookScore` `75`, caught `19` tiny/stacked text lines (smallest `1.3%`). The viewer reported wanting to swipe during the opening. The feedback does not specify an exact time.
 - Attention stimulus valley limit: `2` seconds (`2.0s`)
 - Static ending tail limit: `1.5` seconds (`1.5s`)
 - Cover feed audit width: `240` px (`240px`), phone-feed blind strip width `360` px (`360px`)

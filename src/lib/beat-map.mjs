@@ -25,7 +25,8 @@ const TEMPO_DRIFT_RATIO = 0.03;
 const SECTION_WIN_SEC = 8;
 const SECTION_HOP_SEC = 2;
 const SECTION_PHASE_TOL = 0.12; // fraction of a beat period
-const MIN_SALIENCE = 1.3;
+const MIN_SALIENCE = 1.8;
+const MIN_PERIODICITY = 0.13;
 
 /**
  * Decode the first audio stream of any media file into 8kHz mono Float32 PCM.
@@ -86,9 +87,10 @@ export function onsetStrengthEnvelope(samples) {
     const floor = Math.max(1e-7, max * 1e-3);
     const out = new Float64Array(band.length);
     for (let i = 1; i < band.length; i++) {
-      out[i] = Math.max(0, Math.log(band[i] + floor) - Math.log(band[i - 1] + floor));
+      const rawDiff = Math.log(band[i] + floor) - Math.log(band[i - 1] + floor);
+      out[i] = Math.max(0, rawDiff - 0.02);
     }
-    const p95 = quantile(out, 0.95) || 1;
+    const p95 = Math.max(quantile(out, 0.95), 0.05);
     for (let i = 0; i < out.length; i++) out[i] = Math.min(3, out[i] / p95);
     return out;
   };
@@ -274,6 +276,36 @@ export function detectPhaseSections(ose, period, duration) {
   return sections;
 }
 
+/**
+ * Zero-mean harmonic Pearson autocorrelation of the onset envelope at 1x, 2x, 4x beat period.
+ * Distinguishes true periodic rhythm from random noise and irregular voiceover.
+ * @param {Float64Array} ose
+ * @param {number} period
+ */
+function tempoPeriodicity(ose, period) {
+  const n = ose.length;
+  if (n < 20 || !(period > 0)) return 0;
+  let mean = 0;
+  for (let i = 0; i < n; i++) mean += ose[i];
+  mean /= n;
+  let v0 = 0;
+  for (let i = 0; i < n; i++) v0 += (ose[i] - mean) ** 2;
+  v0 /= n;
+  if (v0 <= 1e-12) return 0;
+  const P = period * OSE_RATE;
+  let num = 0;
+  let den = 0;
+  for (const [mult, weight] of [[1, 1.0], [2, 0.5], [4, 0.25]]) {
+    const L = Math.round(P * mult);
+    if (L < 1 || n - L < Math.max(20, Math.floor(n * 0.2))) continue;
+    let s = 0;
+    for (let i = 0; i + L < n; i++) s += (ose[i] - mean) * (ose[i + L] - mean);
+    num += weight * ((s / (n - L)) / v0);
+    den += weight;
+  }
+  return den > 0 ? Math.max(0, num / den) : 0;
+}
+
 const r3 = (x) => Number(x.toFixed(3));
 
 /**
@@ -329,15 +361,16 @@ export function buildBeatMap(samples, opts = {}) {
   /** @type {Array<{ i: number, t: number, frame: number, bar: number, beatInBar: number, strength: number, section: number }>} */
   const beats = [];
   let barCounter = 0;
-  let oseSum = 0;
+  let peakSum = 0;
   // Avoid passing one argument per 10 ms sample to Math.max on long tracks.
+  // Compute a matched-window null baseline using the same +-25ms envPeakAt kernel as beats.
   for (let i = 0; i < ose.length; i++) {
-    oseSum += ose[i];
+    peakSum += envPeakAt(ose, i / OSE_RATE);
     lowFluxMax = Math.max(lowFluxMax, lowFlux[i]);
     lowMax = Math.max(lowMax, low[i]);
     fullMax = Math.max(fullMax, full[i]);
   }
-  const oseMean = oseSum / Math.max(1, ose.length);
+  const peakMean = peakSum / Math.max(1, ose.length);
   let beatOse = 0;
   let downbeatOffset = 0;
   sections.forEach((sec, si) => {
@@ -368,8 +401,9 @@ export function buildBeatMap(samples, opts = {}) {
   if (beats.length < beatsPerBar * 2) {
     return { status: 'INSUFFICIENT_DATA', reason: `Audio too short for bar analysis (${beats.length} beats)` };
   }
-  const beatSalience = oseMean > 0 ? beatOse / beats.length / oseMean : 0;
-  if (beatSalience < MIN_SALIENCE) warnings.push('weak_grid');
+  const beatSalience = peakMean > 0 ? beatOse / beats.length / peakMean : 0;
+  const beatPeriodicity = tempoPeriodicity(ose, period);
+  if (beatSalience < MIN_SALIENCE || beatPeriodicity < MIN_PERIODICITY) warnings.push('weak_grid');
 
   // Bars and energy (mix of low-band and full-band RMS).
   const energyAt = (a, b) => {
@@ -394,14 +428,25 @@ export function buildBeatMap(samples, opts = {}) {
   }
 
   // Drop: bar boundary with the largest after/before energy jump (up to 4 bars each side).
+  // Floor `before` and require `after` to reach a meaningful share of track energy so
+  // quiet intro fade-ins (e.g. 1e-5 -> 0.05) never beat the real musical drop.
   let drop = null;
   let best = null;
-  for (let b = 1; b < bars.length; b++) {
-    const span = Math.min(4, b, bars.length - b);
-    const before = bars.slice(b - span, b).reduce((s, x) => s + x.energy, 0) / span;
-    const after = bars.slice(b, b + span).reduce((s, x) => s + x.energy, 0) / span;
-    const jump = after / Math.max(1e-6, before);
-    if (!best || jump > best.jump) best = { b, jump };
+  const barEnergies = bars.map((x) => x.energy);
+  let maxBarEnergy = 0;
+  for (const e of barEnergies) if (e > maxBarEnergy) maxBarEnergy = e;
+  const trackRef = Math.max(quantile(barEnergies, 0.75), maxBarEnergy * 0.5);
+  const trackFloor = Math.max(1e-6, trackRef * 0.2);
+  const minAfter = trackRef * 0.6;
+  if (trackRef > 1e-6) {
+    for (let b = 1; b < bars.length; b++) {
+      const span = Math.min(4, b, bars.length - b);
+      const before = bars.slice(b - span, b).reduce((s, x) => s + x.energy, 0) / span;
+      const after = bars.slice(b, b + span).reduce((s, x) => s + x.energy, 0) / span;
+      if (after < minAfter) continue;
+      const jump = after / Math.max(trackFloor, before);
+      if (!best || jump > best.jump) best = { b, jump };
+    }
   }
   if (best && best.jump >= DROP_MIN_JUMP) {
     const bar = bars[best.b];
@@ -424,6 +469,7 @@ export function buildBeatMap(samples, opts = {}) {
     downbeatOffset,
     beatSource,
     beatSalience: Number(beatSalience.toFixed(2)),
+    beatPeriodicity: Number(beatPeriodicity.toFixed(3)),
     sections: sections.map((s) => ({ from: r3(s.from), to: r3(s.to), phase: Number(s.phase.toFixed(4)) })),
     beats: beats.map((b) => ({ ...b, t: r3(b.t), strength: Number(b.strength.toFixed(3)) })),
     bars: bars.map((b) => ({ ...b, t: r3(b.t), energy: Number(b.energy.toFixed(3)) })),

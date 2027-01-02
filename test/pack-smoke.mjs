@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gunzipSync } from 'node:zlib';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const project = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
@@ -27,6 +28,32 @@ function checkDependencies(manifest) {
   }
 }
 
+function listTarGzEntries(tgzPath) {
+  const buf = gunzipSync(readFileSync(tgzPath));
+  const entries = [];
+  let offset = 0;
+  let longName = null;
+  while (offset + 512 <= buf.length) {
+    const header = buf.subarray(offset, offset + 512);
+    if (header.every(b => b === 0)) break;
+    const rawName = header.subarray(0, 100).toString('utf8').replace(/\0.*$/, '');
+    const prefix = header.subarray(345, 500).toString('utf8').replace(/\0.*$/, '');
+    const sizeOctal = header.subarray(124, 136).toString('utf8').replace(/\0.*$/, '').trim();
+    const size = sizeOctal ? parseInt(sizeOctal, 8) : 0;
+    const typeFlag = String.fromCharCode(header[156]);
+    const dataStart = offset + 512;
+    if (typeFlag === 'L') {
+      longName = buf.subarray(dataStart, dataStart + size).toString('utf8').replace(/\0.*$/, '');
+    } else if (typeFlag !== 'x' && typeFlag !== 'g') {
+      const fullName = longName ?? (prefix ? `${prefix}/${rawName}` : rawName);
+      longName = null;
+      if (fullName) entries.push(fullName.replace(/^\.\//, ''));
+    }
+    offset = dataStart + Math.ceil(size / 512) * 512;
+  }
+  return entries;
+}
+
 checkDependencies(project);
 
 // Exercise the actual npm shim and packaged files in isolation from the checkout.
@@ -35,6 +62,12 @@ try {
   runNpm(root, 'pack', '--silent', '--pack-destination', cwd);
   const archives = readdirSync(cwd).filter(name => name.endsWith('.tgz'));
   assert.equal(archives.length, 1);
+  const tarEntries = new Set(listTarGzEntries(path.join(cwd, archives[0])));
+  assert.ok(tarEntries.has('package/README.md'), 'tarball must include root package/README.md');
+  assert.ok(!tarEntries.has('package/README.zh-CN.md'), 'tarball must NOT include root package/README.zh-CN.md');
+  assert.ok(tarEntries.has('package/agents/video-blind-reviewer.md'), 'tarball must include video-blind-reviewer.md');
+  assert.ok(tarEntries.has('package/agents/video-feed-scroller.md'), 'tarball must include video-feed-scroller.md');
+  assert.ok(tarEntries.has('package/docs/README.zh-CN.md'), 'tarball must include package/docs/README.zh-CN.md');
   writeFileSync(path.join(cwd, 'package.json'), '{"private":true}');
   runNpm(cwd, 'install', './' + archives[0]);
   const manifest = path.join(cwd, 'node_modules', project.name, 'package.json');

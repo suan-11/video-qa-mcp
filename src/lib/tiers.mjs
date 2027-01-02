@@ -156,6 +156,7 @@ export function isGatePassing(tiers, strict = false) {
 }
 
 export function probePassed(status, tiers, strict) {
+  if (status === 'NO_RHYTHM') return isGatePassing(tiers, strict);
   if (status === 'INSUFFICIENT_DATA') return !strict && tiers.floor.active === 0;
   return status === 'OK' && isGatePassing(tiers, strict);
 }

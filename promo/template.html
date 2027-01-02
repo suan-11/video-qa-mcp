@@ -555,7 +555,7 @@
 
           <div id="s6-cover-stage" style="position: relative; height: 270px; background: var(--paper-2); border: 2.5px solid var(--ink); border-radius: 12px; display: flex; align-items: center; justify-content: center; overflow: hidden;">
             <!-- Outer 16:9 card -->
-            <div id="s6-cover-169" style="width: 480px; height: 270px; background: linear-gradient(125deg, #141821 0%, #1C2E52 100%); position: relative; display: flex; align-items: center; justify-content: center; transition: transform 0.05s;">
+            <div id="s6-cover-169" style="width: 480px; height: 270px; background: linear-gradient(125deg, #141821 0%, #1C2E52 100%); position: relative; display: flex; align-items: center; justify-content: center;">
               <!-- Center 4:3 safe crop guide -->
               <div id="s6-crop43" style="width: 360px; height: 266px; border: 4px dashed #35D492; background: rgba(0,158,96,0.14); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;">
                 <span style="background: var(--red); color:#FFF; font-family:var(--font-mono); font-size:18px; font-weight:800; padding:4px 12px; border-radius:4px;">4:3 SAFE ZONE</span>
@@ -1069,14 +1069,19 @@ window.renderFrame = function(frameIdx, fps) {
     subPill.style.display = 'none';
   }
 
+  // Index the 30 fps source before subtracting the scene offset. Converting
+  // local seconds back to frames can round the first phone steps down by one.
+  const background = document.querySelector('.scene.active img');
+  if (background) {
+    const localFrame = Math.floor(frameIdx * 30 / fps) - sceneIdx * 120;
+    const source = clamp(localFrame + 1, 1, sceneIdx === 0 ? 120 : 61);
+    const src = 'assets/prev_open/f_' + String(source).padStart(3, '0') + '.jpg';
+    if (background.getAttribute('src') !== src) background.setAttribute('src', src);
+  }
+
   // Per-scene crisp beat-driven animation (every scene stays visually alive on beats 0..3.5s!)
   if (sceneIdx === 0) {
     // Scene 1 (0-4s): Real previous promo playing -> emerald 100 stamp -> crimson swipe slam -> curiosity question
-    const prevIdx = clamp(Math.floor(localT * 30) + 1, 1, 120);
-    const prevImg = document.getElementById('s1-prev-img');
-    const prevSrc = 'assets/prev_open/f_' + String(prevIdx).padStart(3, '0') + '.jpg';
-    if (prevImg.getAttribute('src') !== prevSrc) prevImg.setAttribute('src', prevSrc);
-
     // Immediate kinetic zoom from frame 0 + physical swipe-up motion at 2.0s (aligned with VO cue 2)!
     const bgWrap = document.getElementById('s1-bg-wrap');
     const veil = document.getElementById('s1-veil');
@@ -1152,11 +1157,6 @@ window.renderFrame = function(frameIdx, fps) {
     }
   } else if (sceneIdx === 1) {
     // Scene 2 (4-8s): 360px Phone-feed audit with smooth red scan curtain in 4-6s + crisp verdict lock in 6-8s
-    const s2PrevImg = document.getElementById('s2-prev-img');
-    const s2Frame = localT < 2.0 ? clamp(Math.floor(localT * 30) + 1, 1, 61) : 61;
-    const s2Src = 'assets/prev_open/f_' + String(s2Frame).padStart(3, '0') + '.jpg';
-    if (s2PrevImg.getAttribute('src') !== s2Src) s2PrevImg.setAttribute('src', s2Src);
-
     const phone = document.getElementById('s2-phone');
     const phoneIn = easeOutCubic(clamp(localT / 0.35, 0, 1));
     phone.style.transform = `translateY(${((1 - phoneIn) * 32).toFixed(1)}px) scale(${(0.94 + 0.06 * phoneIn).toFixed(3)})`;
@@ -1516,6 +1516,8 @@ window.renderFrame = function(frameIdx, fps) {
     const badge = document.getElementById('s10-badge');
     badge.style.transform = `scale(${(1 + 0.06 * Math.exp(-beatPhase * 8)).toFixed(3)})`;
   }
+  // Playwright waits for the returned promise before capturing a newly selected JPEG.
+  if (background) return background.decode();
 };
 </script>
 </body>

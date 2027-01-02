@@ -2,7 +2,7 @@
 
 > **Zero-dependency, cross-engine video QA, beat alignment, fact-table verification, and two-stage blind review for AI video agents** (Remotion, HyperFrames, `raea`, Manim, Motion Canvas, `ai-anim`, and FFmpeg/diffusion renders).
 
-[中文文档 (README.zh-CN.md)](./README.zh-CN.md)
+[中文文档 (docs/README.zh-CN.md)](./docs/README.zh-CN.md) · [Roadmap & Architecture (docs/ROADMAP.md)](./docs/ROADMAP.md)
 
 ## Why This Exists
 
@@ -16,7 +16,7 @@ AI coding agents can now generate videos with Remotion, HyperFrames, or Manim, b
 - **Hallucinated numbers in subtitles/scripts** (`facts.unverified_number` vs `FACTS.md`)
 - **Self-grading bias** (two-stage `review_blind`: anonymous contact-sheet inspection before revealing the brief)
 
-Zero third-party npm dependencies. Requires **Node.js >= 20** and **`ffmpeg` / `ffprobe`** in `PATH` (or `VIDEO_QA_FFMPEG` / `VIDEO_QA_FFPROBE`).
+Zero third-party npm dependencies. Requires **Node.js >= 20** and **`ffmpeg` / `ffprobe`** in `PATH` (or `VIDEO_QA_FFMPEG` / `VIDEO_QA_FFPROBE`). Subprocesses default to a 10-minute timeout (override with `VIDEO_QA_TIMEOUT_MS`).
 
 ---
 
@@ -61,11 +61,13 @@ npx @suan-11/video-qa-mcp rhythm --strict out.mp4 --beats src/beats.json --event
 npx @suan-11/video-qa-mcp captions --strict out.mp4 captions.json --fps 30
 npx @suan-11/video-qa-mcp facts FACTS.md captions.json src/Video.tsx render.json index.html scene.py --waivers .video-qa/waivers.json --strict
 npx @suan-11/video-qa-mcp blind prepare out.mp4
-npx @suan-11/video-qa-mcp blind verify <requestId> --blind-report @blind.json --checks @checks.json
+npx @suan-11/video-qa-mcp blind verify <requestId> --blind-report @blind.json --feed-verdict @feed.json --checks @checks.json --strict
 npx @suan-11/video-qa-mcp waivers .video-qa/waivers.json --add --judge external.error --rule text.contrast --guard "neon pill verified" --reason "Neon glow contrast verified manually on frame 12."
 ```
 
-`gate --release` enables strict checks and runs rhythm analysis. For fact checks, supply `--facts FACTS.md` with `--targets captions.json,src/Video.tsx` or use `--captions` as the default target. The CLI exits with code 2 for unsupported options, blank values or extra positional arguments.
+Give the phone-feed reviewer only `feed_0_3s.jpg` and its timestamps. Save their decision and reason in `feed.json`. Use `swipe_at_sec: null` for a stay. For a swipe, supply a number from 0 to 3 seconds, capped at the end of the video track even if the audio continues. A swipe forces `revise`. If the blind report also includes `feed_verdict`, the two verdicts must agree. Under `blind verify --strict` (or MCP `review_blind` with `strict: true`), `feed_verdict` is required whenever `feed_0_3s.jpg` exists. Sealed single and A/B reviews are write-once and cannot be overwritten by re-verifying the same `requestId`. When using `include_images: true`, pass `artifacts` (e.g. `["feed_0_3s"]`) to isolate returned images; `include_images` also supports A/B `compare_prepare` and compare `status`.
+
+`gate --release` enables strict checks and runs rhythm analysis. When embedded audio has no periodic musical beat (e.g. pure voiceover or talking-head clips) and no explicit `--beats`, `--music`, or `--bpm` is supplied, `qa_rhythm` returns non-failing `NO_RHYTHM` instead of failing `gate --release`. For fact checks, supply `--facts FACTS.md` with `--targets captions.json,src/Video.tsx` or use `--captions` as the default target. The CLI exits with code 2 for unsupported options, blank values or extra positional arguments.
 
 When a probe reports `INSUFFICIENT_DATA`, check the gate's `incompleteProbes` list. A preview can skip that probe and still pass with a reduced readiness score. Strict and release gates fail on insufficient data.
 
@@ -136,7 +138,7 @@ When present, sample `concentration`, `focusShare` and both `hotspot` coordinate
 
 - **Install Agent Skill**: `npx skills add suan-11/video-qa-mcp` (or print bundled `SKILL.md` with `npx @suan-11/video-qa-mcp skill`).
 - **Built-in MCP Prompts** (`prompts/list`): `video-qa-gate` (deterministic QA + remediation SOP) and `blind-review-sop` (isolated subagent blind review).
-- **Plugin Bundle**: Repository includes `plugin.json`, `mcp_config.json`, `skills/video-qa/SKILL.md`, `agents/video-blind-reviewer.md`, and `agents/video-feed-scroller.md`.
+- **Plugin & npm Bundle**: Repository and npm package include `skills/video-qa/SKILL.md`, `agents/video-blind-reviewer.md`, and `agents/video-feed-scroller.md` (with `plugin.json`, `.claude-plugin/plugin.json`, `mcp_config.json`, and `server.json` in the repository).
 
 ## Three-Tier Verdict Model & Waivers
 

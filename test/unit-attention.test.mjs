@@ -76,6 +76,46 @@ export async function run() {
   assert.ok(resGood.attentionScore >= 60, `Expected high attentionScore, got ${resGood.attentionScore}`);
   assert.ok(resGood.sfxCoverage && resGood.sfxCoverage.coverageRatio >= 0.5, `Expected SFX coverage >= 50%, got ${JSON.stringify(resGood.sfxCoverage)}`);
 
+  // 2b. Steady BGM / flat tone (10s static gray + continuous 440Hz sine or steady chord pad)
+  // must NOT mark hasSpeech=true or blind attention.valley detection
+  const n10 = 10 * ATTN_FPS;
+  const staticGray = Buffer.alloc(n10 * FRAME_BYTES, 128);
+  const steadySine = new Float32Array(10 * sr);
+  for (let i = 0; i < steadySine.length; i++) steadySine[i] = 0.3 * Math.sin(2 * Math.PI * 440 * (i / sr));
+  const resSteadySine = analyzeAttentionBuffers(staticGray, { fps: ATTN_FPS, hasAudio: true, audioSamples: steadySine });
+  assert.equal(resSteadySine.ok, true);
+  assert.equal(resSteadySine.audioDynamics?.hasSpeech, false, 'Steady 440Hz sine must not register as speech');
+  assert.ok(resSteadySine.valleys.length >= 1, 'Static gray + steady 440Hz sine must detect an attention valley');
+  assert.ok(resSteadySine.findings.some((f) => f.code === 'attention.valley'), 'Expected attention.valley finding on steady 440Hz sine');
+
+  const steadyPad = new Float32Array(10 * sr);
+  for (let i = 0; i < steadyPad.length; i++) {
+    const t = i / sr;
+    steadyPad[i] = 0.12 * (
+      Math.sin(2 * Math.PI * 220 * t) +
+      Math.sin(2 * Math.PI * 330 * t) +
+      Math.sin(2 * Math.PI * 440 * t) +
+      Math.sin(2 * Math.PI * 660 * t)
+    );
+  }
+  const resSteadyPad = analyzeAttentionBuffers(staticGray, { fps: ATTN_FPS, hasAudio: true, audioSamples: steadyPad });
+  assert.equal(resSteadyPad.ok, true);
+  assert.equal(resSteadyPad.audioDynamics?.hasSpeech, false, 'Steady synth pad must not register as speech');
+  assert.ok(resSteadyPad.valleys.length >= 1, 'Static gray + steady synth pad must detect an attention valley');
+  assert.ok(resSteadyPad.findings.some((f) => f.code === 'attention.valley'));
+
+  // 2c. Amplitude-modulated 4Hz syllabic speech-like bursts must still register hasSpeech=true
+  const syllabicSpeech = new Float32Array(10 * sr);
+  for (let i = 0; i < syllabicSpeech.length; i++) {
+    const t = i / sr;
+    const syllEnv = Math.max(0, Math.sin(2 * Math.PI * 4 * t));
+    syllabicSpeech[i] = 0.3 * syllEnv * (0.6 * Math.sin(2 * Math.PI * 500 * t) + 0.4 * Math.sin(2 * Math.PI * 1100 * t));
+  }
+  const resSyllabic = analyzeAttentionBuffers(staticGray, { fps: ATTN_FPS, hasAudio: true, audioSamples: syllabicSpeech });
+  assert.equal(resSyllabic.ok, true);
+  assert.equal(resSyllabic.audioDynamics?.hasSpeech, true, '4Hz syllabic speech-like bursts must register hasSpeech=true');
+  assert.ok(resSyllabic.curve.filter((c) => c.speech >= 35).length >= 5, 'Expected speech activity across modulated seconds');
+
   // 3. Readiness score sanity
   const highReady = computeReadinessScore({
     video: { tiers: { floor: { active: 0 }, reflex: { active: 0 }, finish: { active: 0 } } },

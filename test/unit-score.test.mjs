@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { measureAttention, reduceAttentionFrame } from '../src/lib/attention-pixels.mjs';
 import { evaluateAttentionRhythm } from '../src/lib/attention-rhythm.mjs';
+import { sequenceRepetition } from '../src/lib/rhythm-complexity.mjs';
 import { runAttentionScore, scoreAttention } from '../src/lib/score.mjs';
 
 export async function run() {
@@ -42,6 +43,15 @@ export async function run() {
   const pixels = Buffer.alloc(32 * 18 * 4, 255);
   const frame = reduceAttentionFrame(pixels, 32, 18);
   assert.equal(measureAttention(frame).concentration, null);
+
+  // Constant block sequences (length >= 2) are 100% repetitive, whereas strictly linear ramps are not cyclic.
+  const constBlock = { intensity: 2, info_density: 2 };
+  assert.equal(sequenceRepetition([constBlock, constBlock, constBlock, constBlock]), 1);
+  assert.equal(sequenceRepetition([constBlock, constBlock]), 1);
+  assert.equal(sequenceRepetition([constBlock]), 0);
+  assert.equal(sequenceRepetition(events), 0);
+  const cyclic = [1, 3, 1, 3, 1, 3].map((v) => ({ intensity: v, info_density: 1 }));
+  assert.ok(sequenceRepetition(cyclic) > 0.7, `Expected cyclic sequenceRepetition > 0.7, got ${sequenceRepetition(cyclic)}`);
 }
 
 async function checkEventsOverride(report) {

@@ -17,7 +17,8 @@ import {
 } from '../src/lib/rhythm-probe.mjs';
 import {
   assessExpectations, checkLoopSeam, checkLoopSeamAsync, classifyMediaFindings,
-  parseDetectIntervals, parseFrameRate, parseLoudnormJson, scanMediaFile, scanVideoFullAsync,
+  parseDetectIntervals, parseFrameRate, parseLoudnormJson, probeMediaInfo, probeMediaInfoAsync,
+  scanMediaFile, scanVideoFullAsync,
 } from '../src/lib/media-scan.mjs';
 
 async function checkRawVideoStreams() {
@@ -33,14 +34,30 @@ async function checkRawVideoStreams() {
       const [mode, ...args] = process.argv.slice(2);
       if (args.includes('-show_streams')) {
         if (mode === 'slow') await new Promise(resolve => setTimeout(resolve, 1200));
-        const video = { codec_type: 'video', width: 640, height: 360, duration: 2, avg_frame_rate: '8/1' };
-        console.log(JSON.stringify({streams: mode === 'slow' ? [] : [video]}));
+        if (mode === 'attached-only') {
+          console.log(JSON.stringify({ streams: [
+            { codec_type: 'video', width: 500, height: 500, avg_frame_rate: '90000/1', disposition: { attached_pic: 1 } },
+            { codec_type: 'audio', duration: 10 },
+          ], format: { duration: '10.0' } }));
+        } else if (mode === 'attached-plus-video') {
+          console.log(JSON.stringify({ streams: [
+            { codec_type: 'video', width: 500, height: 500, avg_frame_rate: '90000/1', disposition: { attached_pic: 1 } },
+            { codec_type: 'video', width: 1920, height: 1080, duration: 8, avg_frame_rate: '30/1', disposition: { attached_pic: 0 } },
+            { codec_type: 'audio', duration: 10 },
+          ], format: { duration: '10.0' } }));
+        } else {
+          const video = { codec_type: 'video', width: 640, height: 360, duration: 2, avg_frame_rate: '8/1' };
+          console.log(JSON.stringify({streams: mode === 'slow' ? [] : [video]}));
+        }
       } else if (mode.startsWith('tail-')) {
         const filter = args[args.indexOf('-vf') + 1];
         if (filter.includes('scdet')) process.exit(1);
         const [, w, h] = /scale=([0-9]+):([0-9]+)/.exec(filter);
         const rgb = filter.includes('rgb24');
-        const extra = mode === (rgb ? 'tail-rgb' : 'tail-gray') ? 1 : 0;
+        const legibility = filter.includes('flags=area');
+        if (legibility && mode === 'tail-empty') process.exit(0);
+        if (legibility && mode === 'tail-failed') process.exit(1);
+        const extra = mode === (rgb ? 'tail-rgb' : legibility ? 'tail-legibility' : 'tail-gray') ? 1 : 0;
         const data = Buffer.alloc(16 * w * h * (rgb ? 3 : 1) + extra);
         process.stdout.write(data.subarray(0, 17));
         process.stdout.write(data.subarray(17));
@@ -68,6 +85,14 @@ async function checkRawVideoStreams() {
       assert.equal(Boolean(accents.error), mode === 'tail-gray', 'accents ' + mode);
       assert.equal(failedCuts(rhythm), mode === 'tail-gray', 'async cuts ' + mode);
       assert.equal(failedCuts(runRhythmProbe(fake)), mode === 'tail-gray', 'sync cuts ' + mode);
+    }
+    // Only the high-resolution text stream fails. Both motion streams are complete.
+    for (const mode of ['tail-legibility', 'tail-empty', 'tail-failed']) {
+      process.env.VIDEO_QA_FFMPEG = cmd + ' ' + mode;
+      const hook = await runHookProbeAsync(fake);
+      assert.equal(hook.status, 'ERROR', mode);
+      assert.equal(hook.metrics, null);
+      assert.ok(hook.findings.some(f => f.code === 'decode.corrupt' && /legibility/.test(f.message)));
     }
     for (const partial of [false, true]) {
       process.env.VIDEO_QA_FFMPEG = cmd + (partial ? ' partial' : ' complete');
@@ -100,6 +125,24 @@ async function checkRawVideoStreams() {
       assert.equal(loop.mad, partial ? null : 225);
       assert.deepEqual(await checkLoopSeamAsync(fake, 2, full.info), loop);
     }
+
+    // Attached album art must be ignored when selecting the video stream.
+    process.env.VIDEO_QA_FFPROBE = cmd + ' attached-only';
+    const artOnly = probeMediaInfo(fake);
+    assert.equal(artOnly.hasVideo, false);
+    assert.equal(artOnly.width, null);
+    assert.equal(artOnly.height, null);
+    assert.equal(artOnly.fps, 0);
+    assert.equal(artOnly.hasAudio, true);
+
+    process.env.VIDEO_QA_FFPROBE = cmd + ' attached-plus-video';
+    const withArt = await probeMediaInfoAsync(fake);
+    assert.equal(withArt.hasVideo, true);
+    assert.equal(withArt.width, 1920);
+    assert.equal(withArt.height, 1080);
+    assert.equal(withArt.fps, 30);
+    assert.equal(withArt.videoDuration, 8);
+    assert.equal(withArt.duration, 10);
 
     // Slow probe reports no streams, so no subsequent FFmpeg timeout can mask a missed deadline.
     process.env.VIDEO_QA_FFPROBE = cmd + ' slow';
@@ -171,6 +214,15 @@ export async function run() {
   const aligned = scoreBeatAlignment([1.1, 2.1, 3.6, 5.1], grid, 35);
   assert.ok(aligned.medianOffsetMs <= 35, `Expected median <= 35ms, got ${aligned.medianOffsetMs}`);
 
+  // 3b. fitBeatGrid must return null on non-periodic uniform white noise
+  let wnSeed = 123456;
+  const wnPcm = new Float32Array(sr * 10);
+  for (let i = 0; i < wnPcm.length; i++) {
+    wnSeed = (Math.imul(wnSeed, 1664525) + 1013904223) >>> 0;
+    wnPcm[i] = (wnSeed / 2147483648) - 1;
+  }
+  assert.equal(fitBeatGrid(extractBassOnsets(wnPcm)), null, 'White noise must not fit a beat grid');
+
   // 4. Media scan helpers: unclosed blackdetect interval & NOT_CHECKED polarity
   const intervals = parseDetectIntervals('[blackdetect] black_start:4.5\n', 'black');
   assert.equal(intervals.length, 1);
@@ -199,6 +251,53 @@ export async function run() {
   assert.equal(
     classifyMediaFindings({ hasVideo: true, duration: 1.5, black: [{ start: 0.6, end: 0.9, duration: 0.3 }] })[0].code,
     'black.mid_film',
+  );
+  // 1.4s closing fade-out (within default maxFadeOut=1.5s) must classify as black.fade_out, not black.mid_film
+  assert.equal(
+    classifyMediaFindings({ hasVideo: true, duration: 10, black: [{ start: 8.6, end: 10, duration: 1.4 }] })[0].code,
+    'black.fade_out',
+  );
+  assert.equal(
+    classifyMediaFindings({ hasVideo: true, duration: 10, black: [{ start: 8.2, end: 10, duration: 1.8 }] })[0].code,
+    'black.mid_film',
+  );
+  // Unclosed freeze intervals must close at videoDuration (not a longer container audio tail)
+  assert.deepEqual(
+    classifyMediaFindings({ hasVideo: true, duration: 15, videoDuration: 10, freeze: [{ start: 8.0, end: null, duration: null }] }),
+    [],
+  );
+  assert.equal(
+    classifyMediaFindings({ hasVideo: true, duration: 15, videoDuration: 10, freeze: [{ start: 6.5, end: null, duration: null }] })[0].code,
+    'freeze.long_hold',
+  );
+  // Digital silence (-Infinity peakDb and -Infinity loudnorm input_i) must emit audio.silent and loudness findings
+  const silentDefault = classifyMediaFindings({
+    hasVideo: true,
+    hasAudio: true,
+    duration: 10,
+    audio: { meanDb: -Infinity, peakDb: -Infinity },
+    loudness: { i: -Infinity, tp: -Infinity, lra: 0, target: { i: -14, tp: -1, lra: 11 } },
+  });
+  assert.ok(silentDefault.some((f) => f.code === 'audio.silent'), `Expected audio.silent for -Infinity peakDb: ${JSON.stringify(silentDefault)}`);
+  assert.ok(silentDefault.some((f) => f.code === 'audio.loudness_offset'), `Expected audio.loudness_offset for -Infinity LUFS: ${JSON.stringify(silentDefault)}`);
+  const silentTiktok = classifyMediaFindings({
+    hasVideo: true,
+    hasAudio: true,
+    duration: 10,
+    audio: { meanDb: -Infinity, peakDb: -Infinity },
+    loudness: { i: -Infinity, tp: -Infinity, lra: 0, target: { i: -14, tp: -1, lra: 11 } },
+  }, { platform: 'tiktok' });
+  assert.ok(silentTiktok.some((f) => f.code === 'audio.silent'));
+  assert.ok(silentTiktok.some((f) => f.code === 'audio.loudness_too_quiet'));
+  assert.deepEqual(
+    classifyMediaFindings({
+      hasVideo: true,
+      hasAudio: false,
+      duration: 10,
+      audio: { meanDb: -Infinity, peakDb: -Infinity },
+      loudness: { i: -Infinity, tp: -Infinity, lra: 0, target: { i: -14, tp: -1, lra: 11 } },
+    }),
+    [],
   );
 
   // 6. Frame rate 0/0 fallback & scdet / circular phase

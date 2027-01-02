@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { BEATS_PROTOCOL, buildBeatMap, gridFromBeatMap, loadBeatMap } from '../src/lib/beat-map.mjs';
-import { runRhythmProbe, runRhythmProbeAsync } from '../src/lib/rhythm-probe.mjs';
+import { extractBassOnsets, fitBeatGrid, runRhythmProbe, runRhythmProbeAsync } from '../src/lib/rhythm-probe.mjs';
+import { ffmpegArgv, runAsync } from '../src/lib/proc.mjs';
 import { applyWaiversAndSummarize, probePassed } from '../src/lib/tiers.mjs';
 
 const SR = 8000;
@@ -93,6 +94,41 @@ export async function run() {
   assert.equal(driftMap.status, 'OK');
   assert.ok(driftMap.warnings.includes('tempo_drift'), `Expected tempo_drift warning, got ${JSON.stringify(driftMap.warnings)}`);
 
+  // 2b. Non-rhythmic 10s uniform white noise must flag weak_grid and never fabricate a fitBeatGrid BPM
+  for (const seed of [1234567, 7654321, 9876543]) {
+    let s = seed;
+    const wn = new Float32Array(SR * 10);
+    for (let i = 0; i < wn.length; i++) {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+      wn[i] = (s / 2147483648) - 1;
+    }
+    const wnMap = buildBeatMap(wn, { fps: 30, duration: 10 });
+    assert.equal(wnMap.status, 'OK');
+    assert.ok(wnMap.warnings.includes('weak_grid'), `White noise seed ${seed} must emit weak_grid: ${JSON.stringify(wnMap.warnings)}`);
+    assert.ok(wnMap.beatSalience < 1.8, `White noise beatSalience must be < 1.8, got ${wnMap.beatSalience}`);
+    assert.ok((wnMap.beatPeriodicity ?? 0) < 0.13, `White noise beatPeriodicity must be < 0.13, got ${wnMap.beatPeriodicity}`);
+    assert.equal(fitBeatGrid(extractBassOnsets(wn)), null, `fitBeatGrid must return null on white noise seed ${seed}`);
+  }
+
+  // Steady pure 440Hz sine tone must not hallucinate a tempo from window-boundary ripple
+  const steadySine = new Float32Array(SR * 10);
+  for (let i = 0; i < steadySine.length; i++) steadySine[i] = 0.3 * Math.sin(2 * Math.PI * 440 * (i / SR));
+  const sineMap = buildBeatMap(steadySine, { fps: 30, duration: 10 });
+  assert.equal(sineMap.status, 'INSUFFICIENT_DATA', 'Steady 440Hz sine should not estimate a beat tempo');
+
+  // 2c. Drop detection energy floor: near-silent intro fade-in (bar 0 -> bar 1) must NOT beat the real drop at bar 8
+  const fadeHits = [];
+  for (let b = 0; b < 64; b++) {
+    const bar = Math.floor(b / 4);
+    const baseAmp = bar === 0 ? 0.0005 : (bar < 8 ? 0.12 : 0.9);
+    fadeHits.push({ t: 0.1 + b * period, amp: b % 4 === 0 ? baseAmp * 1.3 : baseAmp * 0.7 });
+  }
+  const fadeMap = buildBeatMap(synthTrack(32.0, fadeHits), { fps: 30, duration: 32.0 });
+  assert.equal(fadeMap.status, 'OK');
+  assert.ok(fadeMap.drop, 'Expected real musical drop at bar 8 to be detected');
+  assert.ok(Math.abs(fadeMap.drop.t - 16.1) <= 2.1, `Intro fade-in should not beat real drop at 16.1s: got ${JSON.stringify(fadeMap.drop)}`);
+  assert.ok(fadeMap.drop.energyJump >= 1.5, `Expected drop energyJump >= 1.5, got ${fadeMap.drop.energyJump}`);
+
   // 3. loadBeatMap & gridFromBeatMap roundtrip and error handling
   const dir = mkdtempSync(path.join(tmpdir(), 'vqa-beats-'));
   try {
@@ -144,6 +180,36 @@ export async function run() {
       writeFileSync(badFile, JSON.stringify({ ...loaded, ...override }));
       assert.throws(() => loadBeatMap(badFile), /beats file/i, JSON.stringify(override));
     }
+
+    // 4. Non-rhythmic embedded audio returns non-failing NO_RHYTHM when not explicitly forced,
+    // while explicit --music on non-rhythmic audio still returns INSUFFICIENT_DATA.
+    const noiseVideo = path.join(dir, 'white-noise.mp4');
+    const noiseWav = path.join(dir, 'white-noise.wav');
+    const genNoise = await runAsync([
+      ...ffmpegArgv(), '-y', '-v', 'error',
+      '-f', 'lavfi', '-i', 'color=c=blue:s=160x90:r=24:d=3',
+      '-f', 'lavfi', '-i', 'color=c=red:s=160x90:r=24:d=3',
+      '-f', 'lavfi', '-i', 'color=c=green:s=160x90:r=24:d=4',
+      '-f', 'lavfi', '-i', 'anoisesrc=color=white:r=16000:a=0.25:d=10:seed=42',
+      '-filter_complex', '[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]',
+      '-map', '[v]', '-map', '3:a', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', noiseVideo,
+    ]);
+    assert.equal(genNoise.status, 0, genNoise.stderr);
+    const genWav = await runAsync([
+      ...ffmpegArgv(), '-y', '-v', 'error',
+      '-f', 'lavfi', '-i', 'anoisesrc=color=white:r=16000:a=0.25:d=10:seed=42',
+      noiseWav,
+    ]);
+    assert.equal(genWav.status, 0, genWav.stderr);
+
+    const autoRhythm = await runRhythmProbeAsync(noiseVideo, { events: 'cuts' });
+    assert.equal(autoRhythm.status, 'NO_RHYTHM', `Expected NO_RHYTHM on white-noise video, got ${JSON.stringify(autoRhythm)}`);
+    assert.deepEqual(autoRhythm.findings, []);
+    assert.equal(probePassed(autoRhythm.status, applyWaiversAndSummarize(autoRhythm.findings).tiers, true), true);
+
+    const forcedMusic = await runRhythmProbeAsync(noiseVideo, { musicPath: noiseWav, events: 'cuts' });
+    assert.equal(forcedMusic.status, 'INSUFFICIENT_DATA', `Explicit musicPath with no beat must stay INSUFFICIENT_DATA, got ${JSON.stringify(forcedMusic)}`);
+    assert.equal(probePassed(forcedMusic.status, applyWaiversAndSummarize(forcedMusic.findings).tiers, true), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

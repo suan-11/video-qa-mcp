@@ -511,7 +511,7 @@ export async function runHookProbeAsync(videoPath, opts = {}) {
   const legPromise = runAsync([
     ...ffmpegArgv(), '-v', 'error', '-t', String(legDur), '-i', videoPath,
     '-map', '0:v:0',
-    '-vf', `fps=${LEGIBILITY_FPS},scale=${legRaster.w}:${legRaster.h}:flags=area,format=gray`,
+    '-vf', `fps=${LEGIBILITY_FPS}:eof_action=pass,scale=${legRaster.w}:${legRaster.h}:flags=area,format=gray`,
     '-f', 'rawvideo', 'pipe:1',
   ], { maxBuffer: 1 << 26 });
 
@@ -523,29 +523,31 @@ export async function runHookProbeAsync(videoPath, opts = {}) {
     : Promise.resolve(null);
 
   const [openingRes, coarseRes, legRes, audioRes] = await Promise.all([openingPromise, coarsePromise, legPromise, audioPromise]);
-  const incomplete = openingRes.stdoutBuf.length % (HOOK_W * HOOK_H * 3) !== 0
-    || (coarseRes.status === 0 && coarse.write.pendingBytes() > 0);
-  if (incomplete || openingRes.status !== 0 || !openingRes.stdoutBuf.length) {
-    const tail = (openingRes.stderr || '').trim().split(/\r?\n/).filter(Boolean).slice(-2).join('; ');
-    return {
-      status: 'ERROR',
-      file: videoPath,
-      metrics: null,
-      findings: [{ code: 'decode.corrupt', at: null, message: incomplete
-        ? 'Incomplete video frame in hook probe' : `Failed to decode opening frames: ${tail || 'empty stream'}` }],
-    };
+  // The two opening rasters are required. Whole-video motion is an optional
+  // baseline, but a successful process must still end on a frame boundary.
+  const decodeError = message => ({
+    status: 'ERROR', file: videoPath, metrics: null,
+    findings: [{ code: 'decode.corrupt', at: null, message }],
+  });
+  for (const { name, res, size } of [
+    { name: 'opening', res: openingRes, size: HOOK_W * HOOK_H * 3 },
+    { name: 'legibility', res: legRes, size: legRaster.w * legRaster.h },
+  ]) {
+    if (res.status !== 0 || !res.stdoutBuf.length) {
+      const tail = (res.stderr || '').trim().split(/\r?\n/).filter(Boolean).slice(-2).join('; ');
+      return decodeError(`Failed to decode ${name} frames: ${tail || 'empty stream'}`);
+    }
+    if (res.stdoutBuf.length % size) return decodeError(`Incomplete ${name} frame at EOF in hook probe`);
   }
+  if (coarseRes.status === 0 && coarse.write.pendingBytes()) return decodeError('Incomplete coarse motion frame at EOF in hook probe');
 
   const coarseStats = coarseRes.status === 0 ? coarse.finish() : null;
-  const legFrameBytes = legRaster.w * legRaster.h;
-  const legibility = legRes.status === 0 && legRes.stdoutBuf.length >= legFrameBytes && legRes.stdoutBuf.length % legFrameBytes === 0
-    ? analyzeOpeningLegibility(legRes.stdoutBuf, {
-        w: legRaster.w,
-        h: legRaster.h,
-        fps: LEGIBILITY_FPS,
-        minTextPct: opts.minTextPct,
-      })
-    : null;
+  const legibility = analyzeOpeningLegibility(legRes.stdoutBuf, {
+    w: legRaster.w,
+    h: legRaster.h,
+    fps: LEGIBILITY_FPS,
+    minTextPct: opts.minTextPct,
+  });
   const audioSamples = audioRes && audioRes.status === 0 && audioRes.stdoutBuf.length
     ? pcmFromF32le(audioRes.stdoutBuf)
     : null;

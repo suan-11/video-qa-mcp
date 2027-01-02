@@ -52,11 +52,26 @@ function analyzeAudioSignals(samples, secCount) {
     speechEnv[f] = Math.sqrt(ss / AUDIO_HOP);
   }
 
+  // Smooth 30ms full-band envelope to suppress 10ms window-beating ripple on steady tones/pads
+  const smoothEnv = new Float64Array(envN);
+  for (let i = 0; i < envN; i++) {
+    let sum = 0;
+    let cnt = 0;
+    for (let k = Math.max(0, i - 1); k <= Math.min(envN - 1, i + 1); k++) {
+      sum += fullEnv[k];
+      cnt++;
+    }
+    smoothEnv[i] = cnt ? sum / cnt : 0;
+  }
+
   const flux = new Float64Array(envN);
-  for (let i = 1; i < envN; i++) flux[i] = Math.max(0, fullEnv[i] - fullEnv[i - 1]);
-  const fluxMed = percentile(Array.from(flux), 0.5);
-  const fluxP95 = Math.max(1e-5, percentile(Array.from(flux), 0.95));
-  const transientThr = Math.max(fluxMed * 2.5, fluxP95 * 0.45, 0.005);
+  for (let i = 1; i < envN; i++) flux[i] = Math.max(0, smoothEnv[i] - smoothEnv[i - 1]);
+  const fluxArr = Array.from(flux);
+  const fluxMed = percentile(fluxArr, 0.5);
+  const fluxP95 = Math.max(1e-5, percentile(fluxArr, 0.95));
+  const fullP90 = Math.max(1e-4, percentile(Array.from(smoothEnv), 0.9));
+  const transientThr = Math.max(fluxMed * 2.5, fluxP95 * 0.45, fullP90 * 0.12, 0.005);
+  const fluxRef = Math.max(fluxP95 - fluxMed, fullP90 * 0.15, 0.01);
 
   /** @type {number[]} */
   const transientTimes = [];
@@ -74,20 +89,50 @@ function analyzeAudioSignals(samples, secCount) {
   for (let s = 0; s < secCount; s++) {
     const a = s * hopsPerSec;
     const b = Math.min(envN, (s + 1) * hopsPerSec);
-    if (b <= a) continue;
+    const len = b - a;
+    if (len <= 0) continue;
     let sq = 0;
     let sp = 0;
+    let spSq = 0;
     let flMax = 0;
     for (let i = a; i < b; i++) {
       sq += fullEnv[i] * fullEnv[i];
       sp += speechEnv[i];
+      spSq += speechEnv[i] * speechEnv[i];
       if (flux[i] > flMax) flMax = flux[i];
     }
-    const rms = Math.sqrt(sq / (b - a));
+    const rms = Math.sqrt(sq / len);
     rmsDb[s] = rms > 1e-6 ? r1(20 * Math.log10(rms)) : -90;
-    const spMean = sp / (b - a);
-    speechScore[s] = spMean > 0.008 ? Math.min(100, Math.round((spMean / speechP90) * 85)) : 0;
-    transScore[s] = Math.min(100, Math.round((flMax / fluxP95) * 85));
+    const spMean = sp / len;
+    const spRms = Math.sqrt(spSq / len);
+    const spStd = Math.sqrt(Math.max(0, spSq / len - spMean * spMean));
+    const spCv = spMean > 1e-6 ? spStd / spMean : 0;
+
+    // Require syllabic 3-8Hz envelope modulation so steady tones/pads/noise do not register as speech.
+    let modDepth = 0;
+    if (spMean > 1e-6 && len >= 25) {
+      let modPow = 0;
+      for (let hz = 3; hz <= 8; hz++) {
+        let re = 0;
+        let im = 0;
+        const w = (2 * Math.PI * hz) / hopsPerSec;
+        for (let i = 0; i < len; i++) {
+          const x = speechEnv[a + i] - spMean;
+          re += x * Math.cos(w * i);
+          im -= x * Math.sin(w * i);
+        }
+        modPow += (2 / len) * (re * re + im * im);
+      }
+      modDepth = Math.sqrt(modPow / len) / spMean;
+    }
+    const modFactor =
+      Math.min(1, Math.max(0, (modDepth - 0.18) / 0.32)) *
+      Math.min(1, Math.max(0, (spCv - 0.20) / 0.30));
+
+    speechScore[s] = spMean > 0.008 && modFactor > 0
+      ? Math.min(100, Math.round((spRms / speechP90) * 100 * modFactor))
+      : 0;
+    transScore[s] = Math.min(100, Math.round((Math.max(0, flMax - fluxMed) / fluxRef) * 85));
   }
 
   const audibleDbs = rmsDb.filter((d) => d > -55);

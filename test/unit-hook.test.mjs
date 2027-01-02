@@ -1,6 +1,7 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
+import { analyzeOpeningLegibility, detectTextLines } from '../src/lib/opening-legibility.mjs';
 import { analyzeHookBuffers, computeCoarseMotionStats, HOOK_H, HOOK_W, runHookProbeAsync } from '../src/lib/hook-probe.mjs';
 
 const FPS = 30;
@@ -28,6 +29,72 @@ function drawRect(buf, frameIdx, x0, y0, x1, y1, r, g, b) {
 }
 
 export async function run() {
+  // High-contrast H glyphs with narrow gaps. The halo around the strokes must
+  // neither connect the entire title nor count as a second line of text.
+  for (const [background, ink] of [[20, 230], [230, 20]]) {
+    const w = 480, h = 270;
+    const frame = Buffer.alloc(w * h, background);
+    for (let i = 0; i < 7; i++) {
+      for (let y = 0; y < 20; y++) {
+        for (let x = 0; x < 14; x++) {
+          if (x < 3 || x >= 11 || (y >= 9 && y <= 11)) frame[(50 + y) * w + 100 + 16 * i + x] = ink;
+        }
+      }
+    }
+    const empty = Buffer.alloc(w * h, background);
+    const title = analyzeOpeningLegibility(Buffer.concat([frame, frame, empty, frame]), { w, h, fps: 3 });
+    assert.deepEqual(title.perFrame.map(f => f.lines), [1, 1, 0, 0]);
+    assert.equal(title.minLineHeightPct, 7.41);
+    assert.equal(title.smallTextLines, 0);
+  }
+
+  // 2-character large CJK-like headline (>= 3% frame height, 1 connected component per character)
+  // must be detected, while 2 small (< 3% frame height) glyphs must still be rejected.
+  {
+    const w = 960, h = 540;
+    const drawCjkBoxes = (buf, glyphH, glyphW, gap, stroke) => {
+      const y0 = 200;
+      const xStart = 300;
+      for (let g = 0; g < 2; g++) {
+        const gx = xStart + g * (glyphW + gap);
+        for (let y = 0; y < glyphH; y++) {
+          for (let x = 0; x < glyphW; x++) {
+            const border = x < stroke || x >= glyphW - stroke || y < stroke || y >= glyphH - stroke;
+            const midBar = Math.abs(y - Math.floor(glyphH / 2)) < Math.max(1, Math.floor(stroke / 2));
+            if (border || midBar) buf[(y0 + y) * w + gx + x] = 235;
+          }
+        }
+      }
+    };
+    const largeCjk = Buffer.alloc(w * h, 18);
+    drawCjkBoxes(largeCjk, 44, 44, 14, 5); // 44/540 = 8.15% >= 3%, width = 102 >= 88
+    const largeLines = detectTextLines(largeCjk, w, h);
+    assert.equal(largeLines.length, 1, `Expected 2-char large CJK title to be detected, got ${JSON.stringify(largeLines)}`);
+    assert.equal(largeLines[0].glyphs, 2);
+    assert.ok(largeLines[0].heightPct >= 7.0);
+
+    const smallTwo = Buffer.alloc(w * h, 18);
+    drawCjkBoxes(smallTwo, 10, 10, 4, 2); // 10/540 = 1.85% < 3%, only 2 glyphs -> rejected
+    assert.deepEqual(detectTextLines(smallTwo, w, h), []);
+  }
+
+  // Both contrast polarities can produce repeated shapes even without text.
+  let seed = 101;
+  const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) >>> 24;
+  for (const [name, pixel] of Object.entries({
+    noise: () => random(),
+    softNoise: () => 88 + (random() >> 1),
+    grid: (x, y) => x % 8 && y % 8 ? 15 : 240,
+    checker: (x, y) => ((x >> 4) ^ (y >> 4)) % 2 * 220,
+    bars: x => x % 16 < 8 ? 240 : 20,
+    rectangles: (x, y) => x % 20 < 15 && y % 30 < 20 ? 200 : 0,
+    gradient: x => 255 * x / 960,
+  })) {
+    const frame = Buffer.alloc(960 * 540);
+    for (let i = 0; i < frame.length; i++) frame[i] = pixel(i % 960, Math.floor(i / 960));
+    assert.deepEqual(detectTextLines(frame, 960, 540), [], name);
+  }
+
   assert.deepEqual(computeCoarseMotionStats(Buffer.from([0, 0, 2, 4, 12, 14, 99]), 2, 1),
     { frames: 3, mean: 6.5, p50: 10, p75: 10, p90: 10 });
   assert.equal(computeCoarseMotionStats(Buffer.alloc(0)).frames, 0);

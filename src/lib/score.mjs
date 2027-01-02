@@ -5,7 +5,7 @@ import { measureAttention } from './attention-pixels.mjs';
 import { attentionStrictExitCode, evaluateAttentionRhythm } from './attention-rhythm.mjs';
 import { evaluateFocusQuality } from './focus-quality.mjs';
 import { probeMediaInfoAsync } from './media-scan.mjs';
-import { ffmpegArgv, spawnCommand } from './proc.mjs';
+import { ffmpegArgv, runAsync } from './proc.mjs';
 import { evaluateComplexityRepetition } from './rhythm-complexity.mjs';
 
 const SAMPLE_FPS = 20;
@@ -77,7 +77,7 @@ function displaySize(stream) {
 
 async function measureVideo(file, events, profile) {
   const info = await probeMediaInfoAsync(file);
-  const stream = info.streams.find((row) => row.codec_type === 'video');
+  const stream = info.streams.find((row) => row.codec_type === 'video' && !row.disposition?.attached_pic);
   if (!stream?.width || !stream?.height || !(info.videoDuration > 0)) throw new Error('Scoring requires a video stream with a known duration');
   const end = events.at(-1)?.end;
   // A rendered duration can be rounded to the nearest physical frame.
@@ -85,18 +85,6 @@ async function measureVideo(file, events, profile) {
     ? end : info.videoDuration;
   const { width, height } = displaySize(stream);
   const bytesPerFrame = width * height * 4;
-  const [command, ...ffmpegArgs] = ffmpegArgv();
-  const child = spawnCommand(command, [
-    ...ffmpegArgs, '-v', 'error', '-nostdin', '-i', file, '-map', '0:v:0',
-    '-vf', `fps=${SAMPLE_FPS}:start_time=0:round=up,scale=${width}:${height}:flags=area`,
-    '-an', '-c:v', 'rawvideo', '-pix_fmt', 'rgba', '-threads', '1', '-f', 'rawvideo', 'pipe:1',
-  ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-  let stderr = '';
-  child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr = (stderr + chunk).slice(-8192); });
-  const done = new Promise((resolve) => {
-    child.once('error', (error) => resolve({ code: null, error: error.message }));
-    child.once('close', (code) => resolve({ code, error: stderr.trim() }));
-  });
 
   // Keep only the current frame and the frames needed for the 0.15 s motion comparison.
   const ring = Array.from({ length: LOOKBACK_FRAMES + 1 }, () => Buffer.allocUnsafe(bytesPerFrame));
@@ -104,8 +92,14 @@ async function measureVideo(file, events, profile) {
   const samples = [];
   let frameIndex = 0, filled = 0, eventIndex = 0;
   const readFrame = (i) => ({ width, height, rgba: ring[i % ring.length] });
-  try {
-    for await (const chunk of child.stdout) {
+
+  const result = await runAsync([
+    ...ffmpegArgv(), '-v', 'error', '-nostdin', '-i', file, '-map', '0:v:0',
+    '-vf', `fps=${SAMPLE_FPS}:start_time=0:round=up,scale=${width}:${height}:flags=area`,
+    '-an', '-c:v', 'rawvideo', '-pix_fmt', 'rgba', '-threads', '1', '-f', 'rawvideo', 'pipe:1',
+  ], {
+    maxBuffer: 1 << 20,
+    onStdout: (chunk) => {
       let offset = 0;
       while (offset < chunk.length) {
         const count = Math.min(bytesPerFrame - filled, chunk.length - offset);
@@ -127,15 +121,11 @@ async function measureVideo(file, events, profile) {
         frameIndex++;
         filled = 0;
       }
-    }
-  } catch (error) {
-    child.kill();
-    await done;
-    throw error;
-  }
-  const result = await done;
-  if (result.code !== 0 || filled !== 0 || !samples.length) {
-    throw new Error(`Could not decode attention frames: ${result.error || 'incomplete or empty video stream'}`);
+    },
+  });
+
+  if (result.status !== 0 || filled !== 0 || !samples.length) {
+    throw new Error(`Could not decode attention frames: ${result.stderr.trim() || 'incomplete or empty video stream'}`);
   }
   return { profile, duration, events, samples };
 }

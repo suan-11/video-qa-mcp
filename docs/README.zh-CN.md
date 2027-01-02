@@ -2,7 +2,7 @@
 
 > **零依赖、跨引擎的视频质检、节拍核对、事实表防幻觉与两阶段隔离盲审层**（兼容 Remotion、HyperFrames、`raea`、Manim、Motion Canvas、`ai-anim` 与 FFmpeg/扩散模型成片）。
 
-[English Documentation (README.md)](./README.md)
+[English Documentation (README.md)](../README.md) · [路线图与架构演进 (ROADMAP.md)](./ROADMAP.md)
 
 ## 为什么需要它
 
@@ -16,7 +16,7 @@ AI Coding Agent 已经能用 Remotion、HyperFrames 或 Manim 批量生成视频
 - **字幕/旁白编造数字**：核对 SRT/VTT/文稿中的数字是否全部出自 `FACTS.md`（`facts.unverified_number`）
 - **创作者自评放水**：两阶段隔离盲审 `review_blind`（先匿名看首 3 秒连拍与 12 宫格接触表，再揭盲核对叙事四问）
 
-**零第三方 npm 依赖**，只需 **Node.js ≥ 20** 与本机 **`ffmpeg` / `ffprobe`**（支持 `VIDEO_QA_FFMPEG` / `VIDEO_QA_FFPROBE` 环境变量覆盖）。
+**零第三方 npm 依赖**，只需 **Node.js ≥ 20** 与本机 **`ffmpeg` / `ffprobe`**（支持 `VIDEO_QA_FFMPEG` / `VIDEO_QA_FFPROBE` 环境变量覆盖）。子进程默认超时为 10 分钟（可通过 `VIDEO_QA_TIMEOUT_MS` 覆盖）。
 
 ---
 
@@ -61,11 +61,13 @@ npx @suan-11/video-qa-mcp rhythm --strict out.mp4 --beats src/beats.json --event
 npx @suan-11/video-qa-mcp captions --strict out.mp4 captions.json --fps 30
 npx @suan-11/video-qa-mcp facts FACTS.md captions.json src/Video.tsx render.json index.html scene.py --waivers .video-qa/waivers.json --strict
 npx @suan-11/video-qa-mcp blind prepare out.mp4
-npx @suan-11/video-qa-mcp blind verify <requestId> --blind-report @blind.json --checks @checks.json
+npx @suan-11/video-qa-mcp blind verify <requestId> --blind-report @blind.json --feed-verdict @feed.json --checks @checks.json --strict
 npx @suan-11/video-qa-mcp waivers .video-qa/waivers.json --add --judge external.error --rule text.contrast --guard "neon pill verified" --reason "Neon glow contrast verified manually on frame 12."
 ```
 
-`gate --release` 会开启严格检查并执行节奏分析。核验事实时，可用 `--facts FACTS.md --targets captions.json,src/Video.tsx` 指定核验对象。省略 `--targets` 时，默认核验 `--captions` 指定的字幕。传入当前命令不支持的选项、空白参数值或多余的位置参数时，CLI 返回退出码 2。
+手机信息流评审只看 `feed_0_3s.jpg` 和各帧时间，将决定和理由写入 `feed.json`。选择停留时将 `swipe_at_sec` 设为 `null`。选择划走时填入 0 到 3 秒内的数字，即使音频更长，也不能超过视频轨时长。划走会使结果变为 `revise`。如果盲审报告也包含 `feed_verdict`，两处判定须一致。使用 `blind verify --strict`（或 MCP `review_blind` 传 `strict: true`）且存在 `feed_0_3s.jpg` 时，必须提供 `feed_verdict`；单视频与 A/B 盲审封印均为一次性写入，不可用同一 `requestId` 覆写。调用 `include_images: true` 时可通过 `artifacts`（如 `["feed_0_3s"]`）筛选返回图片，并同时支持 A/B `compare_prepare` 与比对 `status`。
+
+`gate --release` 会开启严格检查并执行节奏分析；对于纯口播/无周期性节拍的内嵌音频（且未显式传入 `--beats`/`--music`/`--bpm`），`qa_rhythm` 返回不阻断发布的 `NO_RHYTHM`。核验事实时，可用 `--facts FACTS.md --targets captions.json,src/Video.tsx` 指定核验对象。省略 `--targets` 时，默认核验 `--captions` 指定的字幕。传入当前命令不支持的选项、空白参数值或多余的位置参数时，CLI 返回退出码 2。
 
 探针返回 `INSUFFICIENT_DATA` 时，可在门禁结果的 `incompleteProbes` 中查看哪些检查缺少数据。预览模式允许跳过这些检查并降低就绪分，严格模式和发布模式都会判定失败。
 
@@ -136,7 +138,7 @@ node bin/video-qa-mcp.mjs score attention.json --strict --json
 
 - **安装技能包**：`npx skills add suan-11/video-qa-mcp`（或运行 `npx @suan-11/video-qa-mcp skill` 输出内置 `SKILL.md`）。
 - **内置 MCP Prompts**（`prompts/list`）：`video-qa-gate`（确定性 QA 与修片门禁）与 `blind-review-sop`（隔离盲审子智能体流程）。
-- **插件包**：仓库根目录已附带 `plugin.json`、`mcp_config.json`、`skills/video-qa/SKILL.md`、`agents/video-blind-reviewer.md` 与 `agents/video-feed-scroller.md`。
+- **插件与 npm 分发包**：仓库与 npm 包均内置 `skills/video-qa/SKILL.md`、`agents/video-blind-reviewer.md` 与 `agents/video-feed-scroller.md`（仓库另含 `plugin.json`、`.claude-plugin/plugin.json`、`mcp_config.json` 与 `server.json`）。
 
 ## 三级判定与豁免
 

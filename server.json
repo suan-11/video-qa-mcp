@@ -1,0 +1,24 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.suan-11/video-qa-mcp",
+  "title": "Video QA MCP",
+  "description": "Zero-dep video QA, beat sync, fact checking, and isolated blind review for AI video agents.",
+  "version": "0.6.1",
+  "websiteUrl": "https://github.com/suan-11/video-qa-mcp",
+  "repository": {
+    "url": "https://github.com/suan-11/video-qa-mcp",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@suan-11/video-qa-mcp",
+      "version": "0.6.1",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

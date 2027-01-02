@@ -1,6 +1,7 @@
 {
   "name": "@suan-11/video-qa-mcp",
-  "version": "0.6.0",
+  "version": "0.6.1",
+  "mcpName": "io.github.suan-11/video-qa-mcp",
   "description": "Engine-agnostic video QA, beat alignment, fact-table verification, and two-stage blind review MCP server & CLI.",
   "type": "module",
   "license": "MIT",
@@ -26,8 +27,9 @@
     "bin",
     "src",
     "skills",
+    "agents",
     "README.md",
-    "README.zh-CN.md",
+    "docs/README.zh-CN.md",
     "LICENSE"
   ],
   "scripts": {
